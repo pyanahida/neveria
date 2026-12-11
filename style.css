@@ -171,3 +171,7 @@ html, body {
   .title { font-size: 8vw; }
   .song-list li { font-size: 3vw; }
 }
+
+.playfield{position:absolute;inset:0;width:100vw;height:100vh;display:block;background:#000;touch-action:none;}
+#hud-score,#hud-combo{position:fixed;top:1vh;z-index:5;color:#fff;font:4vw monospace;}
+#hud-score{left:2vw;}#hud-combo{right:2vw;}

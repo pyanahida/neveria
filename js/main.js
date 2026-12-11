@@ -218,8 +218,7 @@ function createGame(chart, player) {
       hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
       hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
 
-      // the run ends only when the music is over; misses never end it
-      if (player.ended()) {
+      if (notes.every((n) => n.state === 'done' || n.state === 'miss') && now > 500) {
         g.finished = true;
         player.stop();
         showResult();

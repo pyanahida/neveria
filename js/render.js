@@ -1,7 +1,7 @@
 // SVG rendering + whole-lane touch/pointer input.
 // Tapping anywhere on a lane triggers its judging; the hit area is the full lane.
 
-const JUDGE_LINE_RATIO = 0.82;
+const JUDGE_LINE_BOTTOM_VH = 5;   // judge line sits 5vh above the bottom edge
 const NOTE_SPEED = 0.42; // fraction of stage height travelled per second
 
 export class Renderer {
@@ -49,7 +49,7 @@ export class Renderer {
   _measure() {
     const r = this.stage.getBoundingClientRect();
     this.height = r.height;
-    this.judgeY = r.height * JUDGE_LINE_RATIO;
+    this.judgeY = r.height - (innerHeight * JUDGE_LINE_BOTTOM_VH) / 100;
     let html = '';
     for (let i = 0; i < this.laneCount; i++) {
       const x = (100 / this.laneCount) * (i + 0.5);
@@ -124,6 +124,7 @@ export class Renderer {
     const g = this.svg && this.svg.querySelector(`g[data-lane="${note.lane}"]`);
     if (!g) return;
     const yOf = (t) => this.judgeY - ((t - now) / lookaheadMs) * this.judgeY;
+    void NOTE_SPEED;
     const headY = yOf(note.time);
     if (note.kind === 'tap') {
       this._rect(g, note, headY, 14);

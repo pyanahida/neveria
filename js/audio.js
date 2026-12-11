@@ -36,6 +36,13 @@ export class AudioPlayer {
     return (this.ctx.currentTime - this.startedAt + this._offset) * 1000;
   }
 
+  // true once the buffer has played to the end (or was never started)
+  ended() {
+    if (!this.ctx || !this.buffer) return false;
+    if (!this.source) return true;
+    return this.positionMs() >= this.buffer.duration * 1000;
+  }
+
   stop() {
     if (this.source) {
       try { this.source.stop(); } catch (_) {}

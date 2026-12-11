@@ -1,0 +1,173 @@
+:root {
+  --bg: #000;
+  --fg: #fff;
+  --line: #888;
+  --block: #ffd400;
+  --perfect: #7df;
+  --good: #ffd400;
+  --miss: #f55;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  overflow: hidden;
+  touch-action: manipulation;
+}
+
+#app { position: relative; width: 100%; height: 100%; }
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.hidden { display: none !important; }
+
+.title {
+  font-size: 12vw;
+  font-weight: 700;
+  letter-spacing: 0.25em;
+  margin: 0;
+  text-align: center;
+}
+
+.title.small { font-size: 7vw; letter-spacing: 0.2em; }
+
+.hint {
+  margin-top: 6vh;
+  font-size: 3.5vw;
+  color: var(--line);
+  letter-spacing: 0.2em;
+}
+
+.bar {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 8vh;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4vw;
+  border-bottom: 1px solid #222;
+}
+
+.bar-title { font-size: 3.5vw; color: var(--line); letter-spacing: 0.2em; }
+
+.text-btn {
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--fg);
+  border-radius: 999px;
+  padding: 1.5vh 4vw;
+  font-size: 3.5vw;
+  letter-spacing: 0.15em;
+}
+
+.song-list {
+  list-style: none;
+  margin: 8vh 0 0;
+  padding: 0 6vw;
+  width: 100%;
+  max-height: 78vh;
+  overflow-y: auto;
+}
+
+.song-list li {
+  padding: 3.5vh 2vw;
+  border-bottom: 1px solid #1c1c1c;
+  font-size: 4.5vw;
+  letter-spacing: 0.1em;
+}
+
+.song-list li:active { background: #111; }
+
+.msg { margin-top: 3vh; font-size: 3.2vw; color: var(--line); }
+
+.hud {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 9vh;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4vw;
+  font-size: 3.4vw;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.1em;
+}
+
+#hud-judge { min-width: 22vw; text-align: right; }
+#hud-judge.perfect { color: var(--perfect); }
+#hud-judge.good { color: var(--good); }
+#hud-judge.miss { color: var(--miss); }
+
+.stage {
+  position: absolute;
+  inset: 9vh 0 0 0;
+  display: flex;
+  width: 100%;
+}
+
+.lane {
+  position: relative;
+  flex: 1 1 0;
+  border-right: 1px solid var(--line);
+  height: 100%;
+  overflow: hidden;
+}
+
+.lane:first-child { border-left: 1px solid var(--line); }
+
+.judge-line {
+  position: absolute;
+  left: 0; right: 0;
+  height: 0;
+  border-top: 2px solid var(--fg);
+  z-index: 5;
+}
+
+.note { position: absolute; left: 6%; right: 6%; z-index: 3; }
+.note.tap { background: var(--fg); }
+.note.hold { background: var(--fg); opacity: 0.85; }
+.note.block { background: var(--block); opacity: 0.55; }
+
+.result-body {
+  font-size: 4vw;
+  line-height: 2.2;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 5vh;
+}
+
+.fatal {
+  position: absolute;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8vw;
+  background: #000;
+  color: var(--fg);
+  font-size: 4vw;
+  line-height: 1.8;
+  text-align: center;
+}
+
+@media (pointer: coarse) and (min-width: 820px) {
+  .title { font-size: 8vw; }
+  .song-list li { font-size: 3vw; }
+}

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Neveria</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Home: title only -->
+    <section id="home" class="screen">
+      <h1 class="title">Neveria</h1>
+      <p class="hint" id="home-hint">tap anywhere</p>
+    </section>
+
+    <!-- Song select -->
+    <section id="select" class="screen hidden">
+      <header class="bar">
+        <button id="btn-back" class="text-btn" type="button">back</button>
+        <span class="bar-title">songs</span>
+      </header>
+      <ul id="song-list" class="song-list"></ul>
+      <p id="select-msg" class="msg"></p>
+    </section>
+
+    <!-- Game -->
+    <section id="game" class="screen hidden">
+      <div class="hud">
+        <span id="hud-score">0</span>
+        <span id="hud-combo"></span>
+        <span id="hud-judge"></span>
+      </div>
+      <div id="stage" class="stage"></div>
+    </section>
+
+    <!-- Result -->
+    <section id="result" class="screen hidden">
+      <h2 class="title small">result</h2>
+      <div id="result-body" class="result-body"></div>
+      <button id="btn-result-back" class="text-btn" type="button">back to songs</button>
+    </section>
+  </div>
+
+  <div id="fatal" class="fatal hidden"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

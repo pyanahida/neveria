@@ -11,8 +11,9 @@ js/                 ES modules (device, chart, zip, audio, score, render, main)
 chart/              song packages (table.json + *.zip)
 ```
 
-`chart/table.json` maps a display name to a package name (without the `.zip`
-suffix). Each package contains `chart.txt` and `music.mp3`.
+`chart/table.json` maps a display name to a package name (without the `.zip` suffix). Each package contains `chart.txt` (Chart), `diff.txt` (Difficulty) and `music.txt` (Music file name).
+
+The file name in music.txt is located under the chart directory and does not have a .mp3 suffix, indicating that this mp3 file is used.
 
 ## Chart syntax
 
@@ -21,7 +22,7 @@ One entry per line. The first line must be `offset(x)`.
 | Syntax | Meaning |
 |---|---|
 | `offset(x)` | ms the chart runs ahead of the music (may be negative) |
-| `bpm(x)` / `exbpm(time, new_bpm)` | set BPM; BPM may change mid-song |
+| `bpm(x)` / `exbpm(time, new_bpm)` | set BPM via `bpm`; BPM may change mid-song via `exbpm` |
 | `tap(rail, beat)` | hit once on `rail` at `beat` |
 | `hold(rail, start, end)` | keep holding from `start` to `end` |
 | `block(rail, start, end)` | yellow bar; tapping this lane auto-breaks combo |

@@ -104,10 +104,17 @@ function stopGame() {
   game = null;
 }
 
+async function loadDiffText(files) {
+  const hit = files.find(f => /diff\.txt$/i.test(f.name));
+  if (!hit) return '';
+  try { return (await hit.async('string')).trim(); } catch (_) { return ''; }
+}
+
 function createGame(chart, player) {
   const stage = document.getElementById('stage');
   const renderer = new Renderer(stage);
-  renderer.build(chart.initialLanes);
+  renderer.build(chart.notes, chart.initialLanes);
+  renderer.setMeta(state.songName || '', state.diffName || '');
 
   const score = new Score(chart.totalObjects);
   const notes = chart.notes.map((n, i) => ({ ...n, id: i, state: 'idle', head: null }));
@@ -201,24 +208,24 @@ function createGame(chart, player) {
       for (const n of notes) {
         if (n.state === 'idle') {
           if (now - n.time > MISS_AFTER_MS) finishNote(n, 'miss');
-          else if (n.time - now <= LOOKAHEAD_MS) renderer.draw(n, now, LOOKAHEAD_MS);
         } else if (n.state === 'holding') {
-          renderer.draw(n, now, LOOKAHEAD_MS);
+          if (now > n.endTime + MISS_AFTER_MS) finishNote(n, 'miss');
           if (now > n.endTime + MISS_AFTER_MS) finishNote(n, 'miss'); // no release at the end
         }
         if (n.kind === 'block') {
           const active = now >= n.time && now <= n.endTime;
           const was = n.active || false;
           n.active = active;
-          if (active) renderer.draw(n, now, LOOKAHEAD_MS);
-          else if (was) renderer.remove(n);
+          if (!active && was) finishNote(n, 'done');
         }
       }
 
+      renderer.frame(chart.cursorBeat ? chart.cursorBeat(now) : 0, 0);
       hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
       hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
 
-      if (notes.every((n) => n.state === 'done' || n.state === 'miss') && now > 500) {
+      // the run ends only when the music is over; misses never end it
+      if (player.ended()) {
         g.finished = true;
         player.stop();
         showResult();

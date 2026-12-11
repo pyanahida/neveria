@@ -26,7 +26,8 @@ function beatToMs(beat, bpmChanges) {
   return ms;
 }
 
-export function parseChart(text) {
+export function ms2beat(ms, bpm0){ return (ms/60000)*(bpm0||120); }
+function parseChart(text) {
   const lines = text.split(/\r?\n/);
   let offset = null;
   let bpmChanges = [];

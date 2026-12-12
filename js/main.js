@@ -4,6 +4,7 @@
 import { isDesktop, showFatal } from './device.js';
 import { parseChart, beatAtMs } from './chart.js';
 import { AudioPlayer } from './audio.js';
+import { readZip, pickFile } from './zip.js';
 import { Score, judgeDelta, worseOf } from './score.js';
 import { Renderer } from './render.js';
 
@@ -48,18 +49,16 @@ async function loadSongList() {
   listEl.innerHTML = '';
   msg.textContent = 'loading…';
   try {
-    // README: table.json maps a display name to a package name. The package is
-    // the chart/<name>/ folder (chart.txt + diff.txt + music.txt); the mp3
-    // itself sits next to it under chart/.
+    // README: table.json maps a display name to a package name (no .zip suffix)
     const res = await fetch('./chart/table.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('table.json not found');
     const table = await res.json();
     const entries = Object.entries(table);
     if (!entries.length) throw new Error('no songs in table.json');
-    for (const [display, zipName] of entries) {
+    for (const [display, pkg] of entries) {
       const li = document.createElement('li');
       li.textContent = display;
-      li.addEventListener('click', () => startSong(String(zipName), String(display)));
+      li.addEventListener('click', () => startSong(String(pkg), String(display)));
       listEl.appendChild(li);
     }
     msg.textContent = '';
@@ -68,37 +67,38 @@ async function loadSongList() {
   }
 }
 
-let game = null;
-
-function escapeHtml(str) {
-  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
-async function startSong(zipName, songLabel) {
+// README: the package is chart/<pkg>.zip (chart.txt + diff.txt + music.txt).
+async function startSong(pkg, songLabel) {
   stopGame();
   const msg = document.getElementById('select-msg');
-  msg.textContent = 'loading ' + zipName + '…';
+  msg.textContent = 'loading ' + pkg + '…';
   try {
-    // README: each package contains chart.txt, diff.txt and music.txt.
-    const [chartRes, diffRes, nameRes] = await Promise.all([
-      fetch(`./chart/${encodeURIComponent(zipName)}/chart.txt`, { cache: 'no-cache' }),
-      fetch(`./chart/${encodeURIComponent(zipName)}/diff.txt`, { cache: 'no-cache' }),
-      fetch(`./chart/${encodeURIComponent(zipName)}/music.txt`, { cache: 'no-cache' }),
-    ]);
-    if (!chartRes.ok) throw new Error(`chart/${zipName}/chart.txt not found`);
-    if (!nameRes.ok) throw new Error(`chart/${zipName}/music.txt not found`);
-    const chart = parseChart(await chartRes.text());
-    // README: the name in music.txt lives under the chart directory (NOT inside
-    // the zip) and has no .mp3 suffix.
-    const musicName = (await nameRes.text()).trim();
-    const musicPath = `./chart/${encodeURIComponent(musicName)}.mp3`;
-    const diffName = diffRes.ok ? (await diffRes.text()).trim() : '';
-    if (!musicName) throw new Error('music.txt is empty');
+    const res = await fetch('./chart/' + encodeURIComponent(pkg) + '.zip', { cache: 'no-cache' });
+    if (!res.ok) throw new Error(pkg + '.zip not found under chart/');
+    const files = await readZip(await res.arrayBuffer());
 
+    const chartFile = pickFile(files, 'chart.txt');
+    if (!chartFile) throw new Error('chart.txt missing inside ' + pkg + '.zip');
+
+    // README: music.txt holds the music file name, without the .mp3 suffix.
+    // That mp3 is NOT inside the zip, it sits under chart/ next to the package.
+    let musicBase = 'music';
+    const musicTxt = pickFile(files, 'music.txt');
+    if (musicTxt) musicBase = (await musicTxt.text()).trim();
+    if (!musicBase) throw new Error('music.txt is empty in ' + pkg + '.zip');
+    const musicUrl = './chart/' + encodeURIComponent(musicBase.replace(/\.mp3$/i, '')) + '.mp3';
+    const mres = await fetch(musicUrl, { cache: 'no-cache' });
+    if (!mres.ok) throw new Error(musicBase + '.mp3 not found under chart/');
+    const musicBytes = new Uint8Array(await mres.arrayBuffer());
+
+    // README: diff.txt holds the difficulty label (optional)
+    let diffName = '';
+    const diffFile = pickFile(files, 'diff.txt');
+    if (diffFile) diffName = (await diffFile.text()).trim();
+
+    const chart = parseChart(await chartFile.text());
     const player = new AudioPlayer();
-    const mres = await fetch(musicPath, { cache: 'no-cache' });
-    if (!mres.ok) throw new Error(`${musicName}.mp3 not found under chart/`);
-    await player.load(await mres.arrayBuffer());
+    await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
 
     show('game');
     msg.textContent = '';
@@ -109,6 +109,8 @@ async function startSong(zipName, songLabel) {
     msg.textContent = 'failed to start: ' + err.message;
   }
 }
+
+let game = null;
 
 function stopGame() {
   if (game) {

@@ -1,21 +1,16 @@
 'use strict';
-// Coordinate system: #stage holds ONE svg whose viewBox is "0 0 100 100" with
-// preserveAspectRatio="none". Its width/height attributes are kept equal to the
-// stage's CSS pixel size, so 1 user unit === 1% of the stage in both axes and the
-// lanes never get stretched by the screen aspect ratio (the old bug: the svg was
-// left unsized, the stage collapsed to 0 height and the judge line ended up at
-// the top of the screen).
-// y=0 is the top of the stage, y=100 the bottom; JUDGE_LINE_Y is the judge line.
-// Notes are laid out in BEATS: the judge line sits at the current beat, the top
-// edge of the stage is LOOKAHEAD_BEATS ahead, so a note always enters from the
-// top edge no matter what the viewport looks like.
+// Play page, straight from the README: ONE svg of width 100vw / height 100vh.
+// Its box is the viewport, so 1 user unit === 1vh vertically; horizontally the
+// viewBox is scaled to the viewport width (lanes simply fill 100vw).
+// y=0 is the top edge of the screen, y=100 the bottom; the judge line is y=95.
 const VB_W = 100;
 const VB_H = 100;
-const JUDGE_LINE_Y = 88;           // 12% of the stage height above the bottom
-const LOOKAHEAD_BEATS = 4;         // beats visible between the top and the line
-const NOTE_H = 1.6;                // tap height in user units
-const LANE_GAP = 0.8;              // gap between lanes in user units
-const COLORS = { rail: '#ffffff', tap: '#ffffff', hold: '#ffffff', block: '#ffd400' };
+const JUDGE_LINE_Y = 95;           // judge line at y=95vh, colour #fff
+const NOTE_H = 4;                  // tap height: 4vh
+const LOOKAHEAD_BEATS = 4;         // beats between the top edge and the line
+const LANE_GAP = 0.6;              // gap between lanes, in vh units
+const COLORS = { tap: '#ffffff', hold: '#ffffff', block: '#ffd400' };
+const TRACK_COLOR = '#888';        // README: track boundary #888
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function el(tag, attrs) {
@@ -28,6 +23,7 @@ class Renderer {
   constructor(root) {
     this.root = root;
     this.svg = el('svg', { viewBox: `0 0 ${VB_W} ${VB_H}`, preserveAspectRatio: 'none', class: 'playfield' });
+    // README: the play page contains exactly one svg, 100vw x 100vh
     this.railsG = el('g', {});
     this.notesG = el('g', {});
     this.fxG = el('g', {});
@@ -38,8 +34,7 @@ class Renderer {
     this.svg.appendChild(this.hitG);
     this.judgeLine = el('line', {
       x1: 0, y1: JUDGE_LINE_Y, x2: VB_W, y2: JUDGE_LINE_Y,
-      stroke: '#ffffff', 'stroke-width': 0.35, 'stroke-dasharray': '1.2 0.8',
-      'shape-rendering': 'crispEdges', 'pointer-events': 'none',
+      stroke: '#ffffff', 'stroke-width': 0.3, 'shape-rendering': 'crispEdges', 'pointer-events': 'none',
     });
     this.svg.appendChild(this.judgeLine);
     this.hl = el('rect', { y: 0, height: VB_H, fill: '#ffffff', opacity: 0, 'pointer-events': 'none' });
@@ -65,17 +60,8 @@ class Renderer {
     this.svg.addEventListener('pointercancel', (e) => this._up(e));
     this.svg.addEventListener('lostpointercapture', (e) => this._up(e));
     this.svg.addEventListener('contextmenu', (e) => e.preventDefault());
-    this._ro = new ResizeObserver(() => this._syncSize());
+    this._ro = new ResizeObserver(() => this._layoutLanes());
     this._ro.observe(root);
-    this._syncSize();
-  }
-
-  _syncSize() {
-    const r = this.root.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) {
-      this.svg.setAttribute('width', r.width);
-      this.svg.setAttribute('height', r.height);
-    }
   }
 
   setMeta(songName, diffName) {
@@ -91,7 +77,6 @@ class Renderer {
     else this.laneOrder = [...this.laneOrder, ...ids];
     this._layoutLanes();
     this._layoutNotes();
-    this._syncSize();
     return this.laneOrder.slice();
   }
 
@@ -102,12 +87,17 @@ class Renderer {
     this.rects.clear();
     const total = this.laneOrder.length;
     if (!total) return;
-    const wU = (VB_W - LANE_GAP * (total - 1)) / total;
+    this.vh = this.root.clientHeight || window.innerHeight;
+    this.vw = this.root.clientWidth || window.innerWidth;
+    // horizontal units are vh-units too, so a lane keeps its shape and the
+    // lanes together always span the full 100vw
+    const perVh = (this.vw / this.vh) / total;
+    const wU = perVh - LANE_GAP * (total - 1) / total;
     this.laneOrder.forEach((id, i) => {
       const x = i * (wU + LANE_GAP);
       this.railsG.appendChild(el('rect', {
         x, y: 0, width: wU, height: VB_H,
-        fill: 'transparent', stroke: COLORS.rail, 'stroke-width': 0.2, opacity: 0.45,
+        fill: 'transparent', stroke: TRACK_COLOR, 'stroke-width': 0.2,
         'shape-rendering': 'crispEdges', 'pointer-events': 'none',
       }));
       this.rects.set(id, { x, w: wU, center: x + wU / 2 });
@@ -173,11 +163,11 @@ class Renderer {
       if (rect) {
         let shape;
         if (n.kind === 'hold') {
-          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.hold, opacity: 0.85, rx: 0.3 });
+          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.hold, opacity: 0.85 });
         } else if (n.kind === 'block') {
-          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.block, opacity: 0.6, rx: 0.3 });
+          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.block, opacity: 0.6 });
         } else {
-          shape = el('rect', { x: rect.x, width: rect.w, height: NOTE_H, fill: COLORS.tap, rx: 0.3 });
+          shape = el('rect', { x: rect.x, width: rect.w, height: NOTE_H, fill: COLORS.tap });
         }
         g.appendChild(shape);
       }
@@ -198,7 +188,6 @@ class Renderer {
 
   frame(cursorBeat) {
     if (!this.noteEls.length) return;
-    this._syncSize();
     for (let i = 0; i < this.notes.length; i++) {
       const n = this.notes[i];
       const g = this.noteEls[i];
@@ -207,7 +196,7 @@ class Renderer {
       const shape = g.childNodes[0];
       if (n.kind === 'tap') {
         const y = this.yOf(n.beat, cursorBeat);
-        if (y < -NOTE_H || y > VB_H) { g.setAttribute('opacity', 0); continue; }
+        if (y < -NOTE_H || y > VB_H) { g.setAttribute('opacity', 0); continue; }   // y in vh
         g.setAttribute('opacity', 1);
         shape.setAttribute('y', y - NOTE_H / 2);
         continue;

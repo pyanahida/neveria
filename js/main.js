@@ -142,7 +142,7 @@ function createGame(chart, player, metaSong, metaDiff) {
   const blocksBroken = new Set();   // blocks that already broke the combo
   const pointerLane = new Map();    // pointerId -> lane that finger went down on
   const holdingLane = new Set();    // lanes that currently have a finger down
-  const releaseAt = new Map();      // note.id -> ms when its tail window closed (miss linger)
+  const heldEarly = new Map();     // hold.id -> early release already settled      // note.id -> ms when its tail window closed (miss linger)
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
@@ -196,6 +196,27 @@ function createGame(chart, player, metaSong, metaDiff) {
     setJudge(result, result);
   }
 
+  // A finger can only ever own ONE hold. Latching a second one (or re-latching
+  // the same one) used to drop the first, whose state stayed 'holding' with no
+  // owner: nothing could ever release it, so it ran to the frame loop's
+  // late-miss branch and died right after the head -> "only the first frame of a
+  // hold is ever judged". The old hold is settled first; if it is still being
+  // held, it stays owned by its own finger and this press does not take it.
+  function latchHold(pointerId, logical, note) {
+    const prev = holdByPointer.get(pointerId) || null;
+    if (prev && prev !== note && prev.state === 'holding' && !prev.finished) {
+      holdByPointer.delete(pointerId);
+      if (prev.releaseLane && holdByLane.get(prev.releaseLane) === prev) holdByLane.delete(prev.releaseLane);
+      heldEarly.set(prev.id, true);
+      finish(prev, 'miss');
+    }
+    note.state = 'holding';
+    note.releaseLane = logical;
+    note.pointerId = pointerId;
+    holdByLane.set(logical, note);
+    holdByPointer.set(pointerId, note);
+  }
+
   function onPress(lane, pointerId) {
     if (!lane || finished) return;
     const logical = lane;
@@ -216,27 +237,21 @@ function createGame(chart, player, metaSong, metaDiff) {
       return;
     }
     const now = songNow();
-    // README: tapping anywhere on a lane triggers that lane. A finger already
-    // held down on this lane stays with its hold, so another finger (or a
-    // re-tap) can never steal or duplicate it.
+    // README: tapping anywhere on a lane triggers that lane. A hold already
+    // latched on this lane stays with its own finger; another finger pressing
+    // the same lane simply does not get it (it never steals or replaces it).
     const latched = holdByLane.get(logical);
-    if (latched && latched.state === 'holding') {
-      // this finger (or another) is already holding this lane's hold: ignore
+    if (latched && latched.state === 'holding' && !latched.finished) {
       holdByPointer.set(pointerId, latched);
       return;
     }
-    // a hold head inside the window starts the hold
     const cand = nearest(logical, 'hold', now);
     if (cand) {
-      cand.state = 'holding';
       cand.head = judgeDelta(cand.time - now);
-      cand.releaseLane = logical;
-      cand.pointerId = pointerId;
-      holdByLane.set(logical, cand);
-      holdByPointer.set(pointerId, cand);
+      latchHold(pointerId, logical, cand);
       if (cand.head === 'miss') {
-        // head outside the window: the whole hold is one miss, settled right now.
-        // It must NOT be cleared on this same finger's pointerup.
+        // head outside the window: the whole hold is one miss, settled now. It
+        // must NOT be cleared by this same finger's touchend.
         holdByPointer.delete(pointerId);
         if (holdByLane.get(logical) === cand) holdByLane.delete(logical);
         finish(cand, 'miss');
@@ -260,13 +275,17 @@ function createGame(chart, player, metaSong, metaDiff) {
     // another finger may still be holding this lane down
     const stillDown = [...pointerLane.values()].some((l) => l === logical);
     if (logical && !stillDown) holdingLane.delete(logical);
-    // ONLY the finger that started this hold may release it. Falling back to
+    // ONLY the finger that latched this hold may release it. Falling back to
     // holdByLane let a second finger's liftoff settle (and miss) the first
     // finger's hold - that was the "only one finger works" bug.
     const hold = holdByPointer.get(pointerId) || null;
     holdByPointer.delete(pointerId);
     if (!hold || hold.state === 'miss' || hold.finished) return;
     if (hold.releaseLane && holdByLane.get(hold.releaseLane) === hold) holdByLane.delete(hold.releaseLane);
+    if (heldEarly.has(hold.id)) {          // already settled as an early release
+      heldEarly.delete(hold.id);
+      return;
+    }
     // released before the tail window -> miss (README: releasing early is a miss)
     if (songNow() < hold.endTime - MISS_AFTER_MS) {
       finish(hold, 'miss');
@@ -314,7 +333,11 @@ function createGame(chart, player, metaSong, metaDiff) {
         // the tail window is over and the finger never lifted: the game waits for
         // the real pointerup (a finger lifted late must still count as a release),
         // so only miss once the hold has visibly run past its end on screen.
-        if (heldDown(n.releaseLane) && now - n.endTime > Math.max(250, (n.endBeat - n.beat) * 250)) finish(n, 'miss');
+        // README: a hold survives as long as the finger stays down. With no
+        // owner left (e.g. the finger was cancelled) it misses once its tail
+        // window is over.
+        const owned = [...holdByPointer.values()].includes(n);
+        if (!owned && !heldDown(n.releaseLane) && now - n.endTime > MISS_AFTER_MS) finish(n, 'miss');
       }
     }
     // a missed hold stays dimmed on its lane until its tail passes the line
@@ -357,6 +380,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     finished = true;
     pointerLane.clear();
     holdByPointer.clear();
+    heldEarly.clear();
     releaseAt.clear();
     cancelAnimationFrame(raf);
     player.stop();

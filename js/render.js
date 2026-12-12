@@ -219,6 +219,7 @@ class Renderer {
     else this.laneOrder = [...this.laneOrder, ...ids];
     this._layoutLanes();
     this._layoutNotes();
+    this._relayoutFx();
     return this.laneOrder.slice();
   }
 
@@ -260,7 +261,7 @@ class Renderer {
     // Primary path: geometry in viewBox units. Rect-based hit testing is NOT
     // used - inside a stretched svg every child rect reports the svg's full box
     // in Chrome/Safari, which made every tap resolve to lane 1.
-    const box = this._box || (this._box = this.svg.getBoundingClientRect());
+    const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     const bw = box.width || 1;
     const bh = box.height || 1;
     const x = ((px - box.left) / bw) * VB_W;
@@ -279,22 +280,54 @@ class Renderer {
   // draw ourselves. It is pinned to (this lane x the judge line) no matter WHERE
   // on the lane the finger touched, and fades out over FX_MS.
   _fxSlot(x, w) {
+    // The playfield svg is deliberately stretched (preserveAspectRatio='none'),
+    // so its x and y user units have DIFFERENT sizes on screen. That is what
+    // turned a square asset into a long bar. So the effect is sized in SCREEN
+    // PIXELS, not user units: side = the lane's on-screen width in px, in both
+    // axes -> the asset is uniformly scaled, exactly as wide as the lane and
+    // equally tall, on any viewport. Two nested <svg> host it:
+    //   1) outer, x/y in parent units, size = side in px, viewBox = the same
+    //      number of parent units -> it cancels the parent's x/y scale;
+    //   2) inner, preserveAspectRatio='none' 0..100 box -> resets the inherited
+    //      non-uniform scale to 1:1, so 'meet' can no longer be distorted.
     const g = el('g', { opacity: 0, 'pointer-events': 'none' });
-    // 20x20 px effect: keep the asset's square aspect ratio, scaled so its height
-    // is 20 user units (20/100 of the viewport height) and centred on the lane at
-    // y=95vh. Width derives from the height so it is never stretched.
-    const FX_SIZE = 20;
-    const fxW = (FX_SIZE * VB_W) / VB_H;
+    const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
+    const pxPerUnitX = (box.width || 1) / VB_W;      // css px per x user unit
+    const pxPerUnitY = (box.height || 1) / VB_H;     // css px per y user unit
+    const side = Math.max(w * pxPerUnitX, 1);        // lane width, in css px
+    const sizeX = side / pxPerUnitX;                 // same length in x units...
+    const sizeY = side / pxPerUnitY;                 // ...and in y units
+    const outer = el('svg', {
+      x: x + w / 2 - sizeX / 2, y: JUDGE_LINE_Y - sizeY / 2,
+      width: sizeX, height: sizeY,
+      viewBox: `${x + w / 2 - sizeX / 2} ${JUDGE_LINE_Y - sizeY / 2} ${sizeX} ${sizeY}`,
+      preserveAspectRatio: 'none', overflow: 'visible', 'pointer-events': 'none',
+    });
+    const inner = el('svg', {
+      x: 0, y: 0, width: 100, height: 100, viewBox: '0 0 100 100',
+      preserveAspectRatio: 'none', overflow: 'visible', 'pointer-events': 'none',
+    });
     const img = el('image', {
-      x: x + w / 2 - fxW / 2, y: JUDGE_LINE_Y - FX_SIZE / 2,
-      width: fxW, height: FX_SIZE,
-      preserveAspectRatio: 'none', 'pointer-events': 'none',
+      x: 0, y: 0, width: 100, height: 100,
+      preserveAspectRatio: 'xMidYMid meet', 'pointer-events': 'none',
     });
     img.setAttribute('href', '');
     img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '');
-    g.appendChild(img);
+    inner.appendChild(img);
+    outer.appendChild(inner);
+    g.appendChild(outer);
     this.fxG2.appendChild(g);
     return { g, img, until: 0, src: '' };
+  }
+
+  // lanes are re-laid out (and the viewport can resize) -> rebuild the bursts so
+  // their box matches the new lane width.
+  _relayoutFx() {
+    for (const rect of this.rects.values()) {
+      if (!rect.fx) continue;
+      this.fxG2.removeChild(rect.fx.img.parentNode.parentNode.parentNode);
+      rect.fx = this._fxSlot(rect.x, rect.w);
+    }
   }
 
   // kind: 'perfect' | 'good' -> asset/perfect.svg | asset/good.svg

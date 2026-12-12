@@ -281,31 +281,30 @@ class Renderer {
   // on the lane the finger touched, and fades out over FX_MS.
   _fxSlot(x, w) {
     // The playfield svg is deliberately stretched (preserveAspectRatio='none'),
-    // so its x and y user units have DIFFERENT sizes on screen. That is what
-    // turned a square asset into a long bar. So the effect is sized in SCREEN
-    // PIXELS, not user units: side = the lane's on-screen width in px, in both
-    // axes -> the asset is uniformly scaled, exactly as wide as the lane and
-    // equally tall, on any viewport. Two nested <svg> host it:
-    //   1) outer, x/y in parent units, size = side in px, viewBox = the same
-    //      number of parent units -> it cancels the parent's x/y scale;
-    //   2) inner, preserveAspectRatio='none' 0..100 box -> resets the inherited
-    //      non-uniform scale to 1:1, so 'meet' can no longer be distorted.
+    // so one x user unit and one y user unit are DIFFERENT sizes on screen
+    // (px per x unit = box.width/100, px per y unit = box.height/100).
+    // The asset must stay square AND be exactly one lane wide, so it is scaled
+    // by the SAME pixel factor in both axes: side = lane width in css px.
+    //   width  (x units) = lanePx / pxPerUnitX = w
+    //   height (y units) = lanePx / pxPerUnitY = w * box.width / box.height
+    // Both then map back to the same number of css px. A nested svg whose
+    // viewBox matches its own size resets the inherited non-uniform scale to
+    // 1:1, so preserveAspectRatio='meet' can only ever scale uniformly.
     const g = el('g', { opacity: 0, 'pointer-events': 'none' });
     const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
-    const pxPerUnitX = (box.width || 1) / VB_W;      // css px per x user unit
-    const pxPerUnitY = (box.height || 1) / VB_H;     // css px per y user unit
-    const side = Math.max(w * pxPerUnitX, 1);        // lane width, in css px
-    const sizeX = side / pxPerUnitX;                 // same length in x units...
-    const sizeY = side / pxPerUnitY;                 // ...and in y units
+    const bw = box.width || 1;
+    const bh = box.height || 1;
+    const cx = x + w / 2;
+    const sizeX = w;                 // lane width, in x units
+    const sizeY = w * bw / bh;       // same pixels, in y units
     const outer = el('svg', {
-      x: x + w / 2 - sizeX / 2, y: JUDGE_LINE_Y - sizeY / 2,
-      width: sizeX, height: sizeY,
-      viewBox: `${x + w / 2 - sizeX / 2} ${JUDGE_LINE_Y - sizeY / 2} ${sizeX} ${sizeY}`,
-      preserveAspectRatio: 'none', overflow: 'visible', 'pointer-events': 'none',
+      x: cx - sizeX / 2, y: JUDGE_LINE_Y - sizeY / 2, width: sizeX, height: sizeY,
+      viewBox: `${cx - sizeX / 2} ${JUDGE_LINE_Y - sizeY / 2} ${sizeX} ${sizeY}`,
+      preserveAspectRatio: 'none', overflow: 'hidden', 'pointer-events': 'none',
     });
     const inner = el('svg', {
       x: 0, y: 0, width: 100, height: 100, viewBox: '0 0 100 100',
-      preserveAspectRatio: 'none', overflow: 'visible', 'pointer-events': 'none',
+      preserveAspectRatio: 'xMidYMid meet', overflow: 'hidden', 'pointer-events': 'none',
     });
     const img = el('image', {
       x: 0, y: 0, width: 100, height: 100,
@@ -343,6 +342,7 @@ class Renderer {
     }
     rect.fx.until = performance.now() + FX_MS;   // restart the fade
     rect.fx.g.setAttribute('opacity', 1);
+    rect.fx.img.parentNode.parentNode.setAttribute('overflow', 'visible');  // Safari: clip only the asset, not the burst
   }
 
   _tickFx(now) {

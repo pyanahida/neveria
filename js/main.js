@@ -3,13 +3,13 @@
 
 import { isDesktop, showFatal } from './device.js';
 import { parseChart, beatAtMs } from './chart.js';
-import { AudioPlayer } from './audio.js';
 import { readZip, pickFile } from './zip.js';
+import { AudioPlayer } from './audio.js';
 import { Score, judgeDelta, worseOf } from './score.js';
 import { Renderer } from './render.js';
 
 const MISS_AFTER_MS = 70;   // |error| > 70 ms is a miss (see README)
-const AUDIO_HANG_MS = 120;  // grace period: Web Audio keeps rendering a little past the buffer end
+const AUDIO_HANG_MS = 120;  // Web Audio keeps rendering a little past the buffer end
 
 const screens = {
   home: document.getElementById('home'),
@@ -49,16 +49,15 @@ async function loadSongList() {
   listEl.innerHTML = '';
   msg.textContent = 'loading…';
   try {
-    // README: table.json maps a display name to a package name (no .zip suffix)
     const res = await fetch('./chart/table.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('table.json not found');
     const table = await res.json();
     const entries = Object.entries(table);
     if (!entries.length) throw new Error('no songs in table.json');
-    for (const [display, pkg] of entries) {
+    for (const [display, zipName] of entries) {
       const li = document.createElement('li');
       li.textContent = display;
-      li.addEventListener('click', () => startSong(String(pkg), String(display)));
+      li.addEventListener('click', () => startSong(String(zipName), String(display)));
       listEl.appendChild(li);
     }
     msg.textContent = '';
@@ -67,36 +66,40 @@ async function loadSongList() {
   }
 }
 
-// README: the package is chart/<pkg>.zip (chart.txt + diff.txt + music.txt).
-async function startSong(pkg, songLabel) {
+let game = null;
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function startSong(zipName, songLabel) {
   stopGame();
   const msg = document.getElementById('select-msg');
-  msg.textContent = 'loading ' + pkg + '…';
+  msg.textContent = 'loading ' + zipName + '…';
   try {
-    const res = await fetch('./chart/' + encodeURIComponent(pkg) + '.zip', { cache: 'no-cache' });
-    if (!res.ok) throw new Error(pkg + '.zip not found under chart/');
+    const res = await fetch(`./chart/${encodeURIComponent(zipName)}.zip`, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`${zipName}.zip not found`);
     const files = await readZip(await res.arrayBuffer());
 
-    const chartFile = pickFile(files, 'chart.txt');
-    if (!chartFile) throw new Error('chart.txt missing inside ' + pkg + '.zip');
+    // README: chart.txt is required; diff.txt / music.txt are optional.
+    const chartEntry = pickFile(files, 'chart.txt');
+    if (!chartEntry) throw new Error('chart.txt missing inside the package');
 
-    // README: music.txt holds the music file name, without the .mp3 suffix.
-    // That mp3 is NOT inside the zip, it sits under chart/ next to the package.
-    let musicBase = 'music';
-    const musicTxt = pickFile(files, 'music.txt');
-    if (musicTxt) musicBase = (await musicTxt.text()).trim();
-    if (!musicBase) throw new Error('music.txt is empty in ' + pkg + '.zip');
-    const musicUrl = './chart/' + encodeURIComponent(musicBase.replace(/\.mp3$/i, '')) + '.mp3';
-    const mres = await fetch(musicUrl, { cache: 'no-cache' });
-    if (!mres.ok) throw new Error(musicBase + '.mp3 not found under chart/');
-    const musicBytes = new Uint8Array(await mres.arrayBuffer());
+    // README: music.txt holds the music file name (no .mp3 suffix); default music.mp3
+    let musicName = 'music.mp3';
+    const nameEntry = pickFile(files, 'music.txt');
+    if (nameEntry) musicName = (await nameEntry.text()).trim();
+    let musicEntry = pickFile(files, musicName) || pickFile(files, musicName + '.mp3');
+    if (!musicEntry) musicEntry = pickFile(files, 'music.mp3');
+    if (!musicEntry) throw new Error(`music file missing inside the package (${musicName})`);
 
-    // README: diff.txt holds the difficulty label (optional)
+    // README: diff.txt holds the difficulty label
     let diffName = '';
-    const diffFile = pickFile(files, 'diff.txt');
-    if (diffFile) diffName = (await diffFile.text()).trim();
+    const diffEntry = pickFile(files, 'diff.txt');
+    if (diffEntry) diffName = (await diffEntry.text()).trim();
 
-    const chart = parseChart(await chartFile.text());
+    const chart = parseChart(await chartEntry.text());
+    const musicBytes = await musicEntry.bytes();
     const player = new AudioPlayer();
     await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
 
@@ -110,8 +113,6 @@ async function startSong(pkg, songLabel) {
   }
 }
 
-let game = null;
-
 function stopGame() {
   if (game) {
     game.dispose();
@@ -122,7 +123,7 @@ function stopGame() {
 function createGame(chart, player, metaSong, metaDiff) {
   const stage = document.getElementById('stage');
   const renderer = new Renderer(stage);
-  // notes keep the order they were parsed in; `id` indexes the rendered elements
+  // notes keep parser order; `id` indexes the rendered elements
   const notes = chart.notes.map((n, i) => ({ ...n, id: i, state: 'idle', head: null }));
   renderer.build(notes, chart.initialLanes);
   renderer.setMeta(metaSong, metaDiff);
@@ -141,52 +142,15 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   let raf = 0;
   let finished = false;
-  let lastNow = 0;
 
   function setJudge(text, cls) {
     hud.judge.textContent = text || '';
     hud.judge.className = cls || '';
   }
 
-  // README: offset(x) is how far the chart runs ahead of the music, so the
-  // song time of a note is compared against music time + offset.
+  // README: offset(x) is how far the chart runs ahead of the music, so a note's
+  // song time is compared against music time + offset.
   const songNow = () => player.positionMs() + chart.offset;
-
-  function onPress(lane) {
-    if (!lane || finished) return;
-    const logical = lane;
-    holdingLane.add(logical);
-    if ((blockCount.get(logical) || 0) > 0) {
-      // README: tapping a lane that shows a yellow bar auto-breaks the combo.
-      // The bar itself is still judged normally when it ends.
-      score.breakCombo();
-      for (const n of notes) {
-        if (n.kind === 'block' && n.lane === logical && n.active && !blocksBroken.has(n.id)) {
-          blocksBroken.add(n.id);
-          break;
-        }
-      }
-      setJudge('miss', 'miss');
-      return;
-    }
-    const now = songNow();
-    // a hold head inside the window (70 ms) starts the hold
-    const cand = nearest(logical, 'hold', now);
-    if (cand) {
-      cand.state = 'holding';
-      cand.head = judgeDelta(cand.time - now);
-      cand.releaseLane = logical;
-      holdState.set(logical, cand);
-      if (cand.head === 'miss') {
-        finish(cand, 'miss');              // head outside 70 ms -> the whole hold is a miss
-      } else {
-        setJudge('hold', 'perfect');
-      }
-      return;
-    }
-    const tap = nearest(logical, 'tap', now);
-    if (tap) finish(tap, judgeDelta(tap.time - now));
-  }
 
   function nearest(logical, kind, now) {
     let best = null;
@@ -199,22 +163,6 @@ function createGame(chart, player, metaSong, metaDiff) {
     return best;
   }
 
-  function onRelease(lane) {
-    const logical = lane;
-    if (logical) holdingLane.delete(logical);
-    const hold = logical ? holdState.get(logical) : null;
-    if (!hold || hold.state === 'miss') return;
-    holdState.delete(logical);
-    // released before the tail window -> miss (README: releasing early is a miss)
-    if (hold.finished) return;
-    if (songNow() < hold.endTime - MISS_AFTER_MS) {
-      finish(hold, 'miss');
-      return;
-    }
-    const tail = judgeDelta(hold.endTime - songNow());
-    finish(hold, worseOf(hold.head, tail));
-  }
-
   function finish(note, result) {
     if (note.finished) return;
     note.finished = true;
@@ -223,6 +171,53 @@ function createGame(chart, player, metaSong, metaDiff) {
     renderer.remove(note);
     score.add(result);
     setJudge(result, result);
+  }
+
+  function onPress(lane) {
+    if (!lane || finished) return;
+    const logical = lane;
+    holdingLane.add(logical);
+    if ((blockCount.get(logical) || 0) > 0) {
+      // README: tapping a lane showing a yellow bar auto-breaks the combo;
+      // the bar itself is still judged when it ends.
+      score.breakCombo();
+      for (const n of notes) {
+        if (n.kind === 'block' && n.lane === logical && n.active && !blocksBroken.has(n.id)) {
+          blocksBroken.add(n.id);
+          break;
+        }
+      }
+      setJudge('miss', 'miss');
+      return;
+    }
+    const now = songNow();
+    // a hold head inside the window starts the hold
+    const cand = nearest(logical, 'hold', now);
+    if (cand) {
+      cand.state = 'holding';
+      cand.head = judgeDelta(cand.time - now);
+      cand.releaseLane = logical;
+      holdState.set(logical, cand);
+      if (cand.head === 'miss') finish(cand, 'miss');   // head out of window -> whole hold misses
+      else setJudge('hold', 'perfect');
+      return;
+    }
+    const tap = nearest(logical, 'tap', now);
+    if (tap) finish(tap, judgeDelta(tap.time - now));
+  }
+
+  function onRelease(lane) {
+    const logical = lane;
+    if (logical) holdingLane.delete(logical);
+    const hold = logical ? holdState.get(logical) : null;
+    if (!hold || hold.state === 'miss' || hold.finished) return;
+    holdState.delete(logical);
+    // released before the tail window -> miss (README: releasing early is a miss)
+    if (songNow() < hold.endTime - MISS_AFTER_MS) {
+      finish(hold, 'miss');
+      return;
+    }
+    finish(hold, worseOf(hold.head, judgeDelta(hold.endTime - songNow())));
   }
 
   renderer.onLanePress = onPress;
@@ -251,34 +246,17 @@ function createGame(chart, player, metaSong, metaDiff) {
     }
   }
 
-  // a lane added mid-song may still have a hold running on it
-  function repairHoldLanes() {
-    for (const [lane, hold] of holdState) {
-      if (hold.finished || renderer.rects.has(lane)) continue;
-      const target = holdState.size === 1 ? [...renderer.rects.keys()][0] : undefined;
-      if (target !== undefined && !holdState.has(target)) {
-        holdState.delete(lane);
-        hold.releaseLane = target;
-        holdState.set(target, hold);
-      }
-    }
-  }
-
   function frame() {
     if (finished) return;
     const now = songNow();
-    lastNow = now;
     updateLaneEvents(now);
-    repairHoldLanes();
 
     for (const n of notes) {
-      if (n.finished) continue;
-      if (n.kind === 'block') continue;
+      if (n.finished || n.kind === 'block') continue;
       if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
-        finish(n, 'miss');                           // never tapped in time
+        finish(n, 'miss');                            // never tapped in time
       } else if (n.state === 'holding' && now - n.endTime > MISS_AFTER_MS) {
-        // the tail window is over. Still holding (never released) -> miss,
-        // otherwise onRelease has already judged it.
+        // tail window is over; still held means it was never released -> miss
         if (holdingLane.has(n.releaseLane)) finish(n, 'miss');
       }
     }
@@ -300,7 +278,6 @@ function createGame(chart, player, metaSong, metaDiff) {
     if (finished) return;
     finished = true;
     cancelAnimationFrame(raf);
-    // whatever is still on the field counts as a miss
     for (const n of notes) if (!n.finished && n.kind !== 'block') finish(n, 'miss');
     player.stop();
     document.getElementById('result-body').innerHTML = `
@@ -312,11 +289,11 @@ function createGame(chart, player, metaSong, metaDiff) {
   }
 
   function dispose() {
-    cancelAnimationFrame(raf);
     finished = true;
+    cancelAnimationFrame(raf);
     player.stop();
     renderer.destroy();
   }
 
-  return { start() { raf = requestAnimationFrame(frame); }, dispose, get finished() { return finished; } };
+  return { start() { raf = requestAnimationFrame(frame); }, dispose };
 }

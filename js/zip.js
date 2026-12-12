@@ -1,13 +1,13 @@
-// ZIP reading is done by the vendored JSZip 3.10.1 (see js/jszip.min.js, which
-// is loaded from index.html before this module). This file only adapts it to
-// the {name, bytes(), text()} shape the game uses.
+// ZIP reading is done by the vendored JSZip 3.10.1 (js/jszip.min.js, loaded from
+// index.html before this module runs). This file only adapts it to the
+// {name, bytes(), text()} shape the rest of the game uses.
 
-// chart.txt / diff.txt / music.txt are stored at the package root; look them up
-// case-insensitively so a differently cased entry still resolves.
-export function pickFile(zip, wanted) {
+// README: a package holds chart.txt (+ diff.txt / music.txt) at its root.
+// Look entries up case-insensitively so a differently cased name still resolves.
+export function pickFile(files, wanted) {
   const target = wanted.toLowerCase();
-  for (const name of Object.keys(zip.files)) {
-    const entry = zip.files[name];
+  for (const name of Object.keys(files)) {
+    const entry = files[name];
     if (!entry || entry.dir) continue;
     const base = name.substring(name.lastIndexOf('/') + 1).toLowerCase();
     if (base === target) return entry;
@@ -16,9 +16,10 @@ export function pickFile(zip, wanted) {
 }
 
 export async function readZip(arrayBuffer) {
-  // jszip.min.js is a classic script (see index.html); it must load before this module runs.
+  // jszip.min.js is a classic script, so it is only available on window.
   const JSZip = window.JSZip;
   if (!JSZip) throw new Error('jszip.min.js failed to load (check js/jszip.min.js)');
+
   const zip = await JSZip.loadAsync(arrayBuffer);
   const files = {};
   for (const name of Object.keys(zip.files)) {

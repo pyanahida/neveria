@@ -19,6 +19,9 @@ html, body {
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   overflow: hidden;
   touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #app { position: relative; width: 100%; height: 100%; }
@@ -153,3 +156,20 @@ html, body {
 #hud-score{left:2vw;}#hud-combo{right:2vw;}
 
 #stage{position:absolute;inset:0;width:100vw;height:100vh;}
+
+/* Hit burst: an HTML <img> layered on the playfield svg. It MUST live outside
+   the svg - inside, the svg's preserveAspectRatio='none' stretch would scale it
+   non-uniformly (a square asset came out 233x519 px on a phone). Sizing is done
+   in css px from the lane width by Renderer._fxSlot, so width===height always. */
+.hit-fx {
+  position: absolute;
+  z-index: 5;
+  object-fit: fill;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  transition: none;
+}

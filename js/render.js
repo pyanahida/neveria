@@ -22,7 +22,12 @@ function el(tag, attrs) {
 class Renderer {
   constructor(root) {
     this.root = root;
-    this.svg = el('svg', { viewBox: `0 0 ${VB_W} ${VB_H}`, preserveAspectRatio: 'none', class: 'playfield' });
+    // width/height MUST be set as attributes: this svg is created dynamically, so a
+    // CSS-only size collapses it to the default 300x150 and nothing is visible.
+    this.svg = el('svg', {
+      viewBox: `0 0 ${VB_W} ${VB_H}`, preserveAspectRatio: 'none', class: 'playfield',
+      width: '100%', height: '100%',
+    });
     // README: the play page contains exactly one svg, 100vw x 100vh
     this.railsG = el('g', {});
     this.notesG = el('g', {});
@@ -34,13 +39,15 @@ class Renderer {
     this.svg.appendChild(this.hitG);
     this.judgeLine = el('line', {
       x1: 0, y1: JUDGE_LINE_Y, x2: VB_W, y2: JUDGE_LINE_Y,
-      stroke: '#ffffff', 'stroke-width': 0.3, 'shape-rendering': 'crispEdges', 'pointer-events': 'none',
+      stroke: '#ffffff', 'stroke-width': 0.4, 'shape-rendering': 'crispEdges', 'pointer-events': 'none',
     });
     this.svg.appendChild(this.judgeLine);
     this.hl = el('rect', { y: 0, height: VB_H, fill: '#ffffff', opacity: 0, 'pointer-events': 'none' });
     this.fxG.appendChild(this.hl);
-    this.songText = el('text', { x: 2, y: 96.5, fill: '#ffffff', 'font-size': 2.2, 'pointer-events': 'none' });
-    this.diffText = el('text', { x: 98, y: 96.5, fill: '#ffffff', 'font-size': 2.2, 'text-anchor': 'end', 'pointer-events': 'none' });
+    // README: title's lower-left corner sits at (0vw,100vh); difficulty's
+    // lower-right corner at (100vw,100vh) and grows leftwards.
+    this.songText = el('text', { x: 0, y: VB_H, fill: '#ffffff', 'font-size': 2.4, 'pointer-events': 'none' });
+    this.diffText = el('text', { x: VB_W, y: VB_H, fill: '#ffffff', 'font-size': 2.4, 'text-anchor': 'end', 'pointer-events': 'none' });
     this.svg.appendChild(this.songText);
     this.svg.appendChild(this.diffText);
     root.appendChild(this.svg);
@@ -87,17 +94,17 @@ class Renderer {
     this.rects.clear();
     const total = this.laneOrder.length;
     if (!total) return;
-    this.vh = this.root.clientHeight || window.innerHeight;
-    this.vw = this.root.clientWidth || window.innerWidth;
-    // horizontal units are vh-units too, so a lane keeps its shape and the
-    // lanes together always span the full 100vw
-    const perVh = (this.vw / this.vh) / total;
-    const wU = perVh - LANE_GAP * (total - 1) / total;
+    // The viewBox is 100x100 and preserveAspectRatio='none', so x units are just
+    // percentages of the width: lanes must be laid out in viewBox units, NOT in vh
+    // units. (Using vh units made the width negative on portrait phones, where
+    // vw/vh < 1, which hid every rail and every note.)
+    const gapU = Math.min(LANE_GAP, (VB_W / total) * 0.25);
+    const wU = (VB_W - gapU * (total - 1)) / total;
     this.laneOrder.forEach((id, i) => {
-      const x = i * (wU + LANE_GAP);
+      const x = i * (wU + gapU);
       this.railsG.appendChild(el('rect', {
         x, y: 0, width: wU, height: VB_H,
-        fill: 'transparent', stroke: TRACK_COLOR, 'stroke-width': 0.2,
+        fill: 'transparent', stroke: TRACK_COLOR, 'stroke-width': 0.4,
         'shape-rendering': 'crispEdges', 'pointer-events': 'none',
       }));
       this.rects.set(id, { x, w: wU, center: x + wU / 2 });

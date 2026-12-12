@@ -1,0 +1,5 @@
+<svg width="20" height="20" xmlns="http://www.w3.org/2000/svg">
+<path fill="#2CF" fill-rule="evenodd" d="M0,10L10,20L20,10L10,0ZM15,10A5,5 0 1 1 5,10A5,5 0 1 1 15,10Z"/>
+<path d="M2,2H18V18H2z" fill="none" stroke="#2CF" stroke-width="1"/>
+<!--circle cx="10" cy="10" r="5" fill="none" stroke-width="0"/-->
+</svg>

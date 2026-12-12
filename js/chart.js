@@ -4,9 +4,9 @@ const RE = {
   offset: /^offset\(\s*(-?\d+(?:\.\d+)?)\s*\)$/,
   bpm: /^bpm\(\s*(\d+(?:\.\d+)?)\s*\)$/,
   exbpm: /^exbpm\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)$/,
-  tap: /^tap\(\s*(\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
-  hold: /^hold\(\s*(\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
-  block: /^block\(\s*(\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
+  tap: /^tap\(\s*(-?\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
+  hold: /^hold\(\s*(-?\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
+  block: /^block\(\s*(-?\d+)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/,
   addr: /^addr\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+)\s*\)$/,
   addl: /^addl\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+)\s*\)$/,
 };
@@ -95,34 +95,62 @@ export function parseChart(text) {
   bpmChanges.sort((a, b) => a.beat - b.beat);
 
   const notes = [];
-  // README: tracks are created only by addr/addl; ids continue automatically
-  let laneCount = 0;
-  let nextId = 0;
+  // README (local): four tracks exist by default from beat 0, numbered 1..4.
+  // addr/addl at beat<=0 extend that set; numbering continues automatically.
   const laneEvents = [];
 
+  // default four lanes, ids 1,2,3,4 in display order
+  const DEFAULT_LANES = 4;
+  const initial = [];
+  for (let k = 1; k <= DEFAULT_LANES; k++) initial.push(k);
+  let nextId = DEFAULT_LANES + 1;   // next id handed out by addr
+  let minId = 1;                    // smallest id so far, addl counts down from here
+  let laneCount = initial.length;
+
   const ensureLane = (id) => {
-    if (!Number.isInteger(id) || id < 0 || id >= laneCount) throw new Error('lane id out of range: ' + id);
+    if (!Number.isInteger(id)) throw new Error('lane id not an integer: ' + id);
+    if (id < minId || id > nextId - 1) throw new Error('lane id out of range: ' + id);
   };
 
-  // lanes that exist from beat 0 (addr/addl at time 0), in display order
-  const initial = [];
+  // addr/addl landing at beat<=0 just widen the opening layout
   for (const r of raw) {
     if ((r.type === 'addr' || r.type === 'addl') && r.beat <= 0 && !r.consumed) {
       r.consumed = true;
-      for (let k = 0; k < r.num; k++) initial.push(nextId++);
-      laneCount += r.num;
+      if (r.type === 'addr') {
+        const added = [];
+        for (let k = 0; k < r.num; k++) { added.push(nextId); nextId++; }
+        r.addedIds = added;
+        laneCount += r.num;
+      } else {
+        const added = [];
+        for (let k = 0; k < r.num; k++) { minId--; added.push(minId); }
+        r.addedIds = added;
+        laneCount += r.num;
+      }
     }
   }
-  if (!initial.length) throw new Error('chart never adds any lane (addr/addl)');
+  // opening layout, left -> right, ids ascending
+  for (const r of raw) {
+    if (r.consumed && r.addedIds) {
+      if (r.type === 'addl') initial.unshift(...r.addedIds);
+      else initial.push(...r.addedIds);
+    }
+  }
+  initial.sort((a, b) => a - b);
 
   for (const r of raw) {
     if (r.consumed) continue;
     if (r.type === 'addr' || r.type === 'addl') {
       const atMs = beatToMs(r.beat, bpmChanges);
       const added = [];
-      for (let k = 0; k < r.num; k++) {
-        added.push(nextId++);
-        laneCount++;
+      if (r.type === 'addr') {
+        // append on the right, ids keep counting up
+        for (let k = 0; k < r.num; k++) { added.push(nextId++); laneCount++; }
+      } else {
+        // prepend on the left, ids count down (0, -1, -2 ...);
+        // listed left -> right so the renderer keeps screen order
+        for (let k = 0; k < r.num; k++) { minId--; laneCount++; }
+        for (let k = 0; k < r.num; k++) added.push(minId + r.num - 1 - k);
       }
       r.addedIds = added;
       laneEvents.push({ atMs, mode: r.type === 'addr' ? 'right' : 'left', ids: added });

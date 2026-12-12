@@ -126,10 +126,22 @@ class Renderer {
   // be delivered twice - once per target - and the second delivery could settle
   // another finger's hold. Cheap, allocation-free, per-event dedupe.
   _take(e) {
-    const id = e.timeStamp || 0;
-    if (this._lastEvt === e && this._lastSeq === id) return true;
+    // Dedupe the SAME native event delivered twice (once on the svg, once on
+    // document). Keying on `e.timeStamp` was wrong: touchstart/move/end share
+    // one timestamp within a frame (and it can be 0), so from the second finger's
+    // first touchstart onward every event looked like a duplicate and was
+    // dropped - which is why extra fingers "did nothing". Identify events per
+    // type instead, and never dedupe touchend/touchcancel (a real release must
+    // always reach the game).
+    const k = e.type;
+    if (k === 'touchend' || k === 'touchcancel') return false;
+    const t = e.timeStamp || 0;
+    if (this._lastEvt === e) return true;
+    if (this._lastKey === k && this._lastSeq === t && e.target === this._lastTarget) return true;
     this._lastEvt = e;
-    this._lastSeq = id;
+    this._lastKey = k;
+    this._lastSeq = t;
+    this._lastTarget = e.target;
     return false;
   }
 
@@ -280,52 +292,44 @@ class Renderer {
   // draw ourselves. It is pinned to (this lane x the judge line) no matter WHERE
   // on the lane the finger touched, and fades out over FX_MS.
   _fxSlot(x, w) {
-    // The playfield svg is deliberately stretched (preserveAspectRatio='none'),
-    // so one x user unit and one y user unit are DIFFERENT sizes on screen
-    // (px per x unit = box.width/100, px per y unit = box.height/100).
-    // The asset must stay square AND be exactly one lane wide, so it is scaled
-    // by the SAME pixel factor in both axes: side = lane width in css px.
-    //   width  (x units) = lanePx / pxPerUnitX = w
-    //   height (y units) = lanePx / pxPerUnitY = w * box.width / box.height
-    // Both then map back to the same number of css px. A nested svg whose
-    // viewBox matches its own size resets the inherited non-uniform scale to
-    // 1:1, so preserveAspectRatio='meet' can only ever scale uniformly.
-    const g = el('g', { opacity: 0, 'pointer-events': 'none' });
-    const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
-    const bw = box.width || 1;
-    const bh = box.height || 1;
-    const cx = x + w / 2;
-    const sizeX = w;                 // lane width, in x units
-    const sizeY = w * bw / bh;       // same pixels, in y units
-    const outer = el('svg', {
-      x: cx - sizeX / 2, y: JUDGE_LINE_Y - sizeY / 2, width: sizeX, height: sizeY,
-      viewBox: `${cx - sizeX / 2} ${JUDGE_LINE_Y - sizeY / 2} ${sizeX} ${sizeY}`,
-      preserveAspectRatio: 'none', overflow: 'hidden', 'pointer-events': 'none',
-    });
-    const inner = el('svg', {
-      x: 0, y: 0, width: 100, height: 100, viewBox: '0 0 100 100',
-      preserveAspectRatio: 'xMidYMid meet', overflow: 'hidden', 'pointer-events': 'none',
-    });
-    const img = el('image', {
-      x: 0, y: 0, width: 100, height: 100,
-      preserveAspectRatio: 'xMidYMid meet', 'pointer-events': 'none',
-    });
-    img.setAttribute('href', '');
-    img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '');
-    inner.appendChild(img);
-    outer.appendChild(inner);
-    g.appendChild(outer);
-    this.fxG2.appendChild(g);
-    return { g, img, until: 0, src: '' };
+    // WHY AN HTML <img>, not an <image> inside the svg:
+    // the playfield svg is deliberately stretched (preserveAspectRatio='none',
+    // viewBox 0 0 100 100), so a user unit is ~1px tall but ~4px wide on a
+    // phone. Any geometry inside that svg - including a nested one - is scaled by
+    // that non-uniform factor, and an <image> ended up 233x519 px instead of a
+    // square. A plain HTML <img> painted on top of the svg is in ordinary CSS
+    // pixels, so width === height really is a square, exactly one lane wide.
+    // The README's "exactly one svg" rule still holds (this is not an svg).
+    const img = document.createElement('img');
+    img.className = 'hit-fx';
+    img.alt = '';
+    img.decoding = 'async';
+    img.draggable = false;
+    const g = { img, until: 0, src: '' };
+    const box0 = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
+    g.place = (box) => {
+      const W = (box && box.width ? box.width : box0.width) || 1;
+      const H = (box && box.height ? box.height : box0.height) || 1;
+      const side = Math.max((w / VB_W) * W, 1);            // lane width, in css px
+      img.style.width = side + 'px';
+      img.style.height = side + 'px';                      // same -> always square
+      img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
+      img.style.top = ((JUDGE_LINE_Y / VB_H) * H - side / 2) + 'px';   // judge line
+    };
+    g.place(box0);
+    this.root.appendChild(img);
+    return g;
   }
 
   // lanes are re-laid out (and the viewport can resize) -> rebuild the bursts so
   // their box matches the new lane width.
   _relayoutFx() {
+    // Re-place the existing nodes in the new pixel space. Rebuilding them (the
+    // old behaviour) threw away the live <image> href and left a stale <g> in
+    // the DOM; re-placement keeps bursts working across rotates/resizes.
+    const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     for (const rect of this.rects.values()) {
-      if (!rect.fx) continue;
-      this.fxG2.removeChild(rect.fx.img.parentNode.parentNode.parentNode);
-      rect.fx = this._fxSlot(rect.x, rect.w);
+      if (rect.fx && rect.fx.place) rect.fx.place(box);
     }
   }
 
@@ -336,13 +340,11 @@ class Renderer {
     if (!rect || !rect.fx) return;
     const url = `asset/${kind}.svg`;
     if (rect.fx.src !== url) {
-      rect.fx.img.setAttribute('href', url);
-      rect.fx.img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
+      rect.fx.img.src = url;                     // plain HTML img, css-pixel sized
       rect.fx.src = url;
     }
     rect.fx.until = performance.now() + FX_MS;   // restart the fade
-    rect.fx.g.setAttribute('opacity', 1);
-    rect.fx.img.parentNode.parentNode.setAttribute('overflow', 'visible');  // Safari: clip only the asset, not the burst
+    rect.fx.img.style.opacity = '1';
   }
 
   _tickFx(now) {
@@ -350,8 +352,8 @@ class Renderer {
       const fx = rect && rect.fx;
       if (!fx || !fx.until) continue;
       const left = fx.until - now;
-      if (left <= 0) { fx.until = 0; fx.g.setAttribute('opacity', 0); }
-      else fx.g.setAttribute('opacity', Math.min(1, left / FX_FADE_MS));
+      if (left <= 0) { fx.until = 0; fx.img.style.opacity = '0'; }
+      else fx.img.style.opacity = String(Math.min(1, left / FX_FADE_MS));
     }
   }
 
@@ -460,6 +462,7 @@ class Renderer {
       document.removeEventListener(t, this._pick(t), { capture: true });
     }
     this.pointers.clear();
+    for (const rect of this.rects.values()) if (rect.fx && rect.fx.img) rect.fx.img.remove();
     this.fxG2.textContent = '';
     if (this._ro) this._ro.disconnect();
     if (this.svg.parentNode) this.svg.parentNode.removeChild(this.svg);

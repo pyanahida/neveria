@@ -142,7 +142,11 @@ function createGame(chart, player, metaSong, metaDiff) {
   const blocksBroken = new Set();   // blocks that already broke the combo
   const pointerLane = new Map();    // pointerId -> lane that finger went down on
   const holdingLane = new Set();    // lanes that currently have a finger down
-  const heldEarly = new Map();     // hold.id -> early release already settled      // note.id -> ms when its tail window closed (miss linger)
+  const heldEarly = new Map();     // hold.id -> early release already settled
+  // DECLARED: this Map was only ever .set()/.get()/.clear()-ed and never created,
+  // so the first note finish threw ReferenceError and killed the whole rAF loop -
+  // the svg froze while the music (separate Web Audio clock) kept playing.
+  const releaseAt = new Map();     // note.id -> ms when its tail window closed (miss linger)
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
@@ -322,7 +326,16 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   function frame() {
     if (finished) return;
-    const now = songNow();
+    try {
+      step(songNow());
+    } catch (err) {
+      // never let one bad note kill the render loop (that froze the whole svg)
+      console.error('frame error', err);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  function step(now) {
     updateLaneEvents(now);
 
     for (const n of notes) {
@@ -355,11 +368,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
 
     // the run ends when the music is over; misses never end it early
-    if (player.started && now >= player.durationMs + AUDIO_HANG_MS) {
-      endRun();
-      return;
-    }
-    raf = requestAnimationFrame(frame);
+    if (player.started && now >= player.durationMs + AUDIO_HANG_MS) endRun();
   }
 
   function endRun() {

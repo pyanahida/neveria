@@ -7,6 +7,7 @@ export class AudioPlayer {
     this.buffer = null;
     this.startedAt = 0;
     this._offset = 0;
+    this.started = false;
   }
 
   async load(arrayBuffer) {
@@ -27,6 +28,7 @@ export class AudioPlayer {
     this.source.connect(this.ctx.destination);
     this.startedAt = this.ctx.currentTime;
     this._offset = 0;
+    this.started = true;
     this.source.start(0);
   }
 
@@ -36,11 +38,8 @@ export class AudioPlayer {
     return (this.ctx.currentTime - this.startedAt + this._offset) * 1000;
   }
 
-  // true once the buffer has played to the end (or was never started)
-  ended() {
-    if (!this.ctx || !this.buffer) return false;
-    if (!this.source) return true;
-    return this.positionMs() >= this.buffer.duration * 1000;
+  get durationMs() {
+    return this.buffer ? this.buffer.duration * 1000 : 0;
   }
 
   stop() {

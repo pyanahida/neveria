@@ -8,7 +8,8 @@ import { AudioPlayer } from './audio.js';
 import { Score, judgeDelta, worseOf } from './score.js';
 import { Renderer } from './render.js';
 
-const MISS_AFTER_MS = 70;
+const MISS_AFTER_MS = 70;   // |error| > 70 ms is a miss (see README)
+const AUDIO_HANG_MS = 120;  // grace period: Web Audio keeps rendering a little past the buffer end
 
 const screens = {
   home: document.getElementById('home'),
@@ -67,8 +68,11 @@ async function loadSongList() {
 
 let game = null;
 
-async function startSong(zipName, _songLabel) {
-  const songLabel = _songLabel === undefined ? '' : _songLabel;
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function startSong(zipName, songLabel) {
   stopGame();
   const msg = document.getElementById('select-msg');
   msg.textContent = 'loading ' + zipName + '…';
@@ -77,209 +81,240 @@ async function startSong(zipName, _songLabel) {
     if (!res.ok) throw new Error(`${zipName}.zip not found`);
     const files = await readZip(await res.arrayBuffer());
     const chartFile = files['chart.txt'] || files['Chart.txt'];
-    let musicFile = files['music.mp3'] || files['music.MP3'];
-    let musicName = musicFile ? musicFile.name : '';
-    if (!musicFile) {
-      const txt = files['music.txt'] || files['Music.txt'];
-      if (txt) {
-        musicName = (await txt.text()).trim();
-        musicFile = files[musicName];
-      }
-    }
     if (!chartFile) throw new Error('chart.txt missing inside the package');
-    if (!musicFile) throw new Error('music file missing inside the package (music.mp3 or music.txt)');
 
-    const text = await chartFile.text();
-    const musicBytes = await musicFile.bytes();
-    const chart = parseChart(text);
+    // README: music.txt holds the music file name (no .mp3 suffix); default music.mp3
+    let musicName = 'music.mp3';
+    const nameTxt = files['music.txt'] || files['Music.txt'];
+    if (nameTxt) musicName = (await nameTxt.text()).trim();
+    const musicFile = files[musicName] || files[musicName + '.mp3'] || files['music.mp3'];
+    if (!musicFile) throw new Error(`music file missing inside the package (${musicName})`);
 
+    // README: diff.txt holds the difficulty label shown in game
     let diffName = '';
-  const diffFile = files['diff.txt'] || files['Diff.txt'];
-  if (diffFile) { try { diffName = (await diffFile.text()).trim(); } catch (_) {} }
+    const diffFile = files['diff.txt'] || files['Diff.txt'];
+    if (diffFile) diffName = (await diffFile.text()).trim();
 
-  const player = new AudioPlayer();
+    const chart = parseChart(await chartFile.text());
+    const musicBytes = await musicFile.bytes();
+    const player = new AudioPlayer();
     await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
 
     show('game');
     msg.textContent = '';
-    game = createGame(chart, player, songLabel, diffName);
-    player.play();
-    game.loop();
-    window.__G = game;
-    window.__neveria = { player, chart, log: [] };
+    game = createGame(chart, player, songLabel || '', diffName);
+    await player.play();
+    game.start();
   } catch (err) {
     msg.textContent = 'failed to start: ' + err.message;
   }
 }
 
 function stopGame() {
-  if (game && game.player) game.player.stop();
-  if (game && game.raf) cancelAnimationFrame(game.raf);
-  game = null;
-}
-
-async function loadDiffText(files) {
-  const hit = files.find(f => /diff\.txt$/i.test(f.name));
-  if (!hit) return '';
-  try { return (await hit.async('string')).trim(); } catch (_) { return ''; }
+  if (game) {
+    game.dispose();
+    game = null;
+  }
 }
 
 function createGame(chart, player, metaSong, metaDiff) {
-  function loop() { return g._loop(); }
   const stage = document.getElementById('stage');
   const renderer = new Renderer(stage);
-  renderer.build(chart.notes, chart.initialLanes);
+  // notes keep the order they were parsed in; `id` indexes the rendered elements
+  const notes = chart.notes.map((n, i) => ({ ...n, id: i, state: 'idle', head: null }));
+  renderer.build(notes, chart.initialLanes);
   renderer.setMeta(metaSong, metaDiff);
 
   const score = new Score(chart.totalObjects);
-  const notes = chart.notes.map((n, i) => ({ ...n, id: i, state: 'idle', head: null }));
-  const blocksTapped = new Set();
   const laneEvents = chart.laneEvents.map((e, i) => ({ ...e, id: i, done: false }));
-  let laneMap = chart.initialLanes.slice();
-  const holdState = new Map(); // logical lane -> note
-  const blockCount = new Map(); // logical lane -> active block count
-  const released = new Set();
+  const holdState = new Map();      // logical lane -> note being held
+  const blockCount = new Map();     // logical lane -> overlapping active blocks
+  const blocksBroken = new Set();   // blocks that already broke the combo
+  const holdingLane = new Set();    // lanes whose finger is down
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
     judge: document.getElementById('hud-judge'),
   };
 
+  let raf = 0;
+  let finished = false;
+  let lastNow = 0;
+
   function setJudge(text, cls) {
-    if (window.__neveria) window.__neveria.log.push([Math.round(player.positionMs()+chart.offset), text, notes.filter(n=>n.state!=='done'&&n.state!=='miss').map(n=>n.lane+n.kind[0]+Math.round(n.time)+':'+(n.head||'')+':'+(n.pastEnd?'E':''))]);
     hud.judge.textContent = text || '';
     hud.judge.className = cls || '';
   }
 
+  // README: offset(x) is how far the chart runs ahead of the music, so the
+  // song time of a note is compared against music time + offset.
+  const songNow = () => player.positionMs() + chart.offset;
+
   function onPress(lane) {
-    // lanes are addressed by their id directly; a tap anywhere on a lane counts
+    if (!lane || finished) return;
     const logical = lane;
-    if (logical == null) return;
-    released.delete(logical);
+    holdingLane.add(logical);
     if ((blockCount.get(logical) || 0) > 0) {
-      // README: tapping a lane that shows a yellow block breaks the combo
-      if (!blocksTapped.has(logical)) {
-        blocksTapped.add(logical);
-        score.breakCombo();
-        setJudge('miss', 'miss');
+      // README: tapping a lane that shows a yellow bar auto-breaks the combo.
+      // The bar itself is still judged normally when it ends.
+      score.breakCombo();
+      for (const n of notes) {
+        if (n.kind === 'block' && n.lane === logical && n.active && !blocksBroken.has(n.id)) {
+          blocksBroken.add(n.id);
+          break;
+        }
+      }
+      setJudge('miss', 'miss');
+      return;
+    }
+    const now = songNow();
+    // a hold head inside the window (70 ms) starts the hold
+    const cand = nearest(logical, 'hold', now);
+    if (cand) {
+      cand.state = 'holding';
+      cand.head = judgeDelta(cand.time - now);
+      cand.releaseLane = logical;
+      holdState.set(logical, cand);
+      if (cand.head === 'miss') {
+        finish(cand, 'miss');              // head outside 70 ms -> the whole hold is a miss
+      } else {
+        setJudge('hold', 'perfect');
       }
       return;
     }
-    const now = player.positionMs() + chart.offset; // eslint-disable-line
-    // hold head?
-    const cand = notes
-      .filter((n) => n.state === 'idle' && n.kind === 'hold' && n.lane === logical && Math.abs(n.time - now) <= MISS_AFTER_MS)
-      .sort((a, b) => Math.abs(a.time - now) - Math.abs(b.time - now))[0];
-    if (cand) {
-      const r = judgeDelta(cand.time - now);
-      cand.state = 'holding';
-      cand.head = r;
-      holdState.set(logical, cand);
-      if (r === 'miss') { cand.state = 'miss'; finishNote(cand, 'miss'); }
-      else { renderer.remove(cand); setJudge('hold', 'perfect'); }
-      return;
+    const tap = nearest(logical, 'tap', now);
+    if (tap) finish(tap, judgeDelta(tap.time - now));
+  }
+
+  function nearest(logical, kind, now) {
+    let best = null;
+    let bestErr = Infinity;
+    for (const n of notes) {
+      if (n.state !== 'idle' || n.kind !== kind || n.lane !== logical) continue;
+      const err = Math.abs(n.time - now);
+      if (err <= MISS_AFTER_MS && err < bestErr) { bestErr = err; best = n; }
     }
-    const tap = notes
-      .filter((n) => n.state === 'idle' && n.kind === 'tap' && n.lane === logical && Math.abs(n.time - now) <= MISS_AFTER_MS)
-      .sort((a, b) => Math.abs(a.time - now) - Math.abs(b.time - now))[0];
-    if (tap) {
-      const r = judgeDelta(tap.time - now);
-      finishNote(tap, r);
-      return;
-    }
+    return best;
   }
 
   function onRelease(lane) {
     const logical = lane;
-    if (logical == null) return;
-    blocksTapped.delete(logical);
-    released.add(logical);
-    const hold = holdState.get(logical);
-    if (!hold) return;
-    if (hold.state === 'miss') return;
-    const now = player.positionMs() + chart.offset;
-    if (now < hold.endTime - MISS_AFTER_MS && !hold.pastEnd) {
-      // released before the ending window -> auto miss
-      finishNote(hold, 'miss');
+    if (logical) holdingLane.delete(logical);
+    const hold = logical ? holdState.get(logical) : null;
+    if (!hold || hold.state === 'miss') return;
+    holdState.delete(logical);
+    // released before the tail window -> miss (README: releasing early is a miss)
+    if (hold.finished) return;
+    if (songNow() < hold.endTime - MISS_AFTER_MS) {
+      finish(hold, 'miss');
       return;
     }
-    const tail = judgeDelta(hold.endTime - now);
-    finishNote(hold, worseOf(hold.head, tail));
+    const tail = judgeDelta(hold.endTime - songNow());
+    finish(hold, worseOf(hold.head, tail));
   }
 
-  renderer.onLanePress = onPress;
-  renderer.onLaneRelease = onRelease;
-
-  function finishNote(note, result) {
+  function finish(note, result) {
+    if (note.finished) return;
+    note.finished = true;
     note.state = result === 'miss' ? 'miss' : 'done';
+    if (note.kind === 'hold' && note.releaseLane) holdState.delete(note.releaseLane);
     renderer.remove(note);
     score.add(result);
     setJudge(result, result);
   }
 
-  const g = {
-    player,
-    raf: 0,
-    finished: false,
-    loop() { return loop(); },
-    _loop() {
-      if (g.finished) return;
-      const now = player.positionMs() + chart.offset;
+  renderer.onLanePress = onPress;
+  renderer.onLaneRelease = onRelease;
 
-      if (window.__neveria) window.__neveria.beat = chart.beatAtMs ? chart.beatAtMs(now, chart.bpmChanges) : 0;
-      for (const ev of laneEvents) {
-        if (!ev.done && ev.atMs <= now) {
-          ev.done = true;
-          laneMap = renderer.addLanes(ev.ids, ev.mode);
-          for (const h of holdState.values()) {}
-        }
+  function updateLaneEvents(now) {
+    while (laneEvents.length && laneEvents[0].atMs <= now) {
+      const ev = laneEvents.shift();
+      renderer.addLanes(ev.ids, ev.mode);
+    }
+  }
+
+  function updateBlocks(now) {
+    for (const n of notes) {
+      if (n.kind !== 'block' || n.finished) continue;
+      const active = now >= n.time && now <= n.endTime;
+      if (active && !n.active) {
+        n.active = true;
+        blockCount.set(n.lane, (blockCount.get(n.lane) || 0) + 1);
+      } else if (!active && n.active) {
+        n.active = false;
+        blockCount.set(n.lane, Math.max((blockCount.get(n.lane) || 1) - 1, 0));
+        blocksBroken.delete(n.id);
+        finish(n, 'perfect');       // the bar itself is one object
       }
+    }
+  }
 
-      for (const n of notes) {
-        if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
-          finishNote(n, 'miss');
-        } else if (n.state === 'holding') {
-          // README: the tail must be released inside its window; never
-          // releasing at the end is a miss too
-          if (now > n.endTime + MISS_AFTER_MS) {
-            if (!released.has(n.lane)) n.pastEnd = true;
-            finishNote(n, 'miss');
-          }
-        }
-        if (n.kind === 'block') {
-          const active = now >= n.time && now <= n.endTime;
-          if (active && !n.active) blockCount.set(n.lane, (blockCount.get(n.lane) || 0) + 1);
-          if (!active && n.active) {
-            blockCount.set(n.lane, Math.max((blockCount.get(n.lane) || 1) - 1, 0));
-            blocksTapped.delete(n.lane);
-            finishNote(n, 'perfect');
-          }
-          n.active = active;
-        }
+  // a lane added mid-song may still have a hold running on it
+  function repairHoldLanes() {
+    for (const [lane, hold] of holdState) {
+      if (hold.finished || renderer.rects.has(lane)) continue;
+      const target = holdState.size === 1 ? [...renderer.rects.keys()][0] : undefined;
+      if (target !== undefined && !holdState.has(target)) {
+        holdState.delete(lane);
+        hold.releaseLane = target;
+        holdState.set(target, hold);
       }
+    }
+  }
 
-      renderer.frame(beatAtMs(now, chart.bpmChanges));
-      hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
-      hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
+  function frame() {
+    if (finished) return;
+    const now = songNow();
+    lastNow = now;
+    updateLaneEvents(now);
+    repairHoldLanes();
 
-      // the run ends only when the music is over; misses never end it
-      if (player.ended()) {
-        g.finished = true;
-        player.stop();
-        showResult();
-        return;
+    for (const n of notes) {
+      if (n.finished) continue;
+      if (n.kind === 'block') continue;
+      if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
+        finish(n, 'miss');                           // never tapped in time
+      } else if (n.state === 'holding' && now - n.endTime > MISS_AFTER_MS) {
+        // the tail window is over. Still holding (never released) -> miss,
+        // otherwise onRelease has already judged it.
+        if (holdingLane.has(n.releaseLane)) finish(n, 'miss');
       }
-      g.raf = requestAnimationFrame(() => loop());
-    },
-  };
+    }
+    updateBlocks(now);
 
-  function showResult() {
+    renderer.frame(beatAtMs(now, chart.bpmChanges));
+    hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
+    hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
+
+    // the run ends when the music is over; misses never end it early
+    if (player.started && now >= player.durationMs + AUDIO_HANG_MS) {
+      endRun();
+      return;
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  function endRun() {
+    if (finished) return;
+    finished = true;
+    cancelAnimationFrame(raf);
+    // whatever is still on the field counts as a miss
+    for (const n of notes) if (!n.finished && n.kind !== 'block') finish(n, 'miss');
+    player.stop();
     document.getElementById('result-body').innerHTML = `
       <div>score ${Math.floor(score.final).toLocaleString('en-US')}</div>
       <div>perfect ${score.perfect} / good ${score.good} / miss ${score.miss}</div>
-      <div>max combo ${score.maxcombo} / ${score.total}</div>`;
+      <div>max combo ${score.maxcombo} / ${score.total}</div>
+      ${metaDiff ? `<div>diff ${escapeHtml(metaDiff)}</div>` : ''}`;
     show('result');
   }
 
-  return g;
+  function dispose() {
+    cancelAnimationFrame(raf);
+    finished = true;
+    player.stop();
+    renderer.destroy();
+  }
+
+  return { start() { raf = requestAnimationFrame(frame); }, dispose, get finished() { return finished; } };
 }

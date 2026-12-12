@@ -90,8 +90,6 @@ export function parseChart(text) {
 
   if (offset === null) throw new Error('missing offset(x) on the first line');
   offset = parseFloat(String(offset));
-  if (!Number.isFinite(offset)) throw new Error("bad offset(x)");
-  offset = parseFloat(String(offset));
   if (!Number.isFinite(offset)) throw new Error('bad offset(x)');
   if (!bpmChanges.length) throw new Error('missing bpm(x)');
   bpmChanges.sort((a, b) => a.beat - b.beat);
@@ -109,10 +107,10 @@ export function parseChart(text) {
   // lanes that exist from beat 0 (addr/addl at time 0), in display order
   const initial = [];
   for (const r of raw) {
-    if ((r.type === 'addr' || r.type === 'addl') && r.beat <= 0) {
+    if ((r.type === 'addr' || r.type === 'addl') && r.beat <= 0 && !r.consumed) {
+      r.consumed = true;
       for (let k = 0; k < r.num; k++) initial.push(nextId++);
       laneCount += r.num;
-      r.consumed = true;
     }
   }
   if (!initial.length) throw new Error('chart never adds any lane (addr/addl)');
@@ -132,7 +130,7 @@ export function parseChart(text) {
     }
     if (r.type === 'tap') {
       ensureLane(r.rail);
-      notes.push({ kind: 'tap', lane: r.rail, time: beatToMs(r.beat, bpmChanges) });
+      notes.push({ kind: 'tap', lane: r.rail, beat: r.beat, time: beatToMs(r.beat, bpmChanges) });
       continue;
     }
     const head = r.start;
@@ -141,6 +139,8 @@ export function parseChart(text) {
     notes.push({
       kind: r.type,
       lane: r.rail,
+      beat: head,
+      endBeat: tail,
       time: beatToMs(head, bpmChanges),
       endTime: beatToMs(tail, bpmChanges),
     });
@@ -148,9 +148,7 @@ export function parseChart(text) {
 
   // a lane must exist before a note can be placed on it
   const available = new Set(initial);
-  for (const r of raw) {
-    if (r.type === 'addr' || r.type === 'addl') for (const id of r.addedIds || []) available.add(id);
-  }
+  for (const r of raw) for (const id of r.addedIds || []) available.add(id);
   for (const n of notes) {
     if (!available.has(n.lane)) throw new Error('note on lane ' + n.lane + ' before that lane is added');
   }

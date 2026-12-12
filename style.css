@@ -114,35 +114,11 @@ html, body {
 #hud-judge.good { color: var(--good); }
 #hud-judge.miss { color: var(--miss); }
 
-.stage {
-  position: absolute;
-  inset: 9vh 0 0 0;
-  display: flex;
-  width: 100%;
-}
 
-.lane {
-  position: relative;
-  flex: 1 1 0;
-  border-right: 1px solid var(--line);
-  height: 100%;
-  overflow: hidden;
-}
 
-.lane:first-child { border-left: 1px solid var(--line); }
 
-.judge-line {
-  position: absolute;
-  left: 0; right: 0;
-  height: 0;
-  border-top: 2px solid var(--fg);
-  z-index: 5;
-}
 
-.note { position: absolute; left: 6%; right: 6%; z-index: 3; }
-.note.tap { background: var(--fg); }
-.note.hold { background: var(--fg); opacity: 0.85; }
-.note.block { background: var(--block); opacity: 0.55; }
+
 
 .result-body {
   font-size: 4vw;
@@ -175,3 +151,5 @@ html, body {
 .playfield{position:absolute;inset:0;width:100vw;height:100vh;display:block;background:#000;touch-action:none;}
 #hud-score,#hud-combo{position:fixed;top:1vh;z-index:5;color:#fff;font:4vw monospace;}
 #hud-score{left:2vw;}#hud-combo{right:2vw;}
+
+#stage{position:absolute;inset:0;width:100vw;height:100vh;}

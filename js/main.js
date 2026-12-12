@@ -136,15 +136,23 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   const score = new Score(chart.totalObjects);
   const laneEvents = chart.laneEvents.map((e, i) => ({ ...e, id: i, done: false }));
-  const holdState = new Map();      // logical lane -> note being held
+  const holdByLane = new Map();     // logical lane -> note latched by the finger that pressed it
+  const holdByPointer = new Map();  // pointerId -> note (each finger owns its own hold)
   const blockCount = new Map();     // logical lane -> overlapping active blocks
   const blocksBroken = new Set();   // blocks that already broke the combo
-  const holdingLane = new Set();    // lanes whose finger is down
+  const pointerLane = new Map();    // pointerId -> lane that finger went down on
+  const holdingLane = new Set();    // lanes that currently have a finger down
+  const releaseAt = new Map();      // note.id -> ms when its tail window closed (miss linger)
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
     judge: document.getElementById('hud-judge'),
   };
+
+  // README: a missed hold is NOT deleted - it stays on the lane, dimmed, until
+  // its tail reaches the judge line (i.e. until the hold would have ended).
+  const heldDown = (lane) => holdingLane.has(lane) ||
+    [...holdByLane.values()].some((n) => n.releaseLane === lane && n.state === 'holding');
 
   let raf = 0;
   let finished = false;
@@ -173,16 +181,26 @@ function createGame(chart, player, metaSong, metaDiff) {
     if (note.finished) return;
     note.finished = true;
     note.state = result === 'miss' ? 'miss' : 'done';
-    if (note.kind === 'hold' && note.releaseLane) holdState.delete(note.releaseLane);
+    note.finishAt = songNow();
+    if (note.kind === 'hold') {
+      for (const [pid, n] of holdByPointer) if (n === note) holdByPointer.delete(pid);
+      if (note.releaseLane && holdByLane.get(note.releaseLane) === note) holdByLane.delete(note.releaseLane);
+      if (result === 'miss') {
+        // keep rendering it (dimmed) until the tail passes the judge line
+        note.keep = true;
+        releaseAt.set(note.id, Math.max(note.endTime, note.finishAt));
+      }
+    }
     renderer.remove(note);
     score.add(result);
     setJudge(result, result);
   }
 
-  function onPress(lane) {
+  function onPress(lane, pointerId) {
     if (!lane || finished) return;
     const logical = lane;
     holdingLane.add(logical);
+    pointerLane.set(pointerId, logical);
     if ((blockCount.get(logical) || 0) > 0) {
       // README: tapping a lane showing a yellow bar auto-breaks the combo;
       // the bar itself is still judged when it ends.
@@ -197,27 +215,47 @@ function createGame(chart, player, metaSong, metaDiff) {
       return;
     }
     const now = songNow();
+    // README: tapping anywhere on a lane triggers that lane. A finger already
+    // held down on this lane stays with its hold, so another finger (or a
+    // re-tap) can never steal or duplicate it.
+    const latched = holdByLane.get(logical);
+    if (latched && latched.state === 'holding') return;
     // a hold head inside the window starts the hold
     const cand = nearest(logical, 'hold', now);
     if (cand) {
       cand.state = 'holding';
       cand.head = judgeDelta(cand.time - now);
       cand.releaseLane = logical;
-      holdState.set(logical, cand);
-      if (cand.head === 'miss') finish(cand, 'miss');   // head out of window -> whole hold misses
-      else setJudge('hold', 'perfect');
+      cand.pointerId = pointerId;
+      holdByLane.set(logical, cand);
+      holdByPointer.set(pointerId, cand);
+      if (cand.head === 'miss') {
+        // head outside the window: the whole hold is one miss, settled right now.
+        // It must NOT be cleared on this same finger's pointerup.
+        holdByPointer.delete(pointerId);
+        if (holdByLane.get(logical) === cand) holdByLane.delete(logical);
+        finish(cand, 'miss');
+      } else {
+        setJudge('hold', 'perfect');
+      }
       return;
     }
     const tap = nearest(logical, 'tap', now);
     if (tap) finish(tap, judgeDelta(tap.time - now));
   }
 
-  function onRelease(lane) {
+  function onRelease(lane, pointerId) {
     const logical = lane;
-    if (logical) holdingLane.delete(logical);
-    const hold = logical ? holdState.get(logical) : null;
+    pointerLane.delete(pointerId);
+    // another finger may still be holding this lane down
+    const stillDown = [...pointerLane.values()].some((l) => l === logical);
+    if (logical && !stillDown) holdingLane.delete(logical);
+    // only the finger that pressed this hold can release it
+    let hold = holdByPointer.get(pointerId) || null;
+    if (!hold && logical) hold = holdByLane.get(logical) || null;
+    holdByPointer.delete(pointerId);
     if (!hold || hold.state === 'miss' || hold.finished) return;
-    holdState.delete(logical);
+    if (hold.releaseLane && holdByLane.get(hold.releaseLane) === hold) holdByLane.delete(hold.releaseLane);
     // released before the tail window -> miss (README: releasing early is a miss)
     if (songNow() < hold.endTime - MISS_AFTER_MS) {
       finish(hold, 'miss');
@@ -262,8 +300,18 @@ function createGame(chart, player, metaSong, metaDiff) {
       if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
         finish(n, 'miss');                            // never tapped in time
       } else if (n.state === 'holding' && now - n.endTime > MISS_AFTER_MS) {
-        // tail window is over; still held means it was never released -> miss
-        if (holdingLane.has(n.releaseLane)) finish(n, 'miss');
+        // the tail window is over and the finger never lifted: the game waits for
+        // the real pointerup (a finger lifted late must still count as a release),
+        // so only miss once the hold has visibly run past its end on screen.
+        if (heldDown(n.releaseLane) && now - n.endTime > Math.max(250, (n.endBeat - n.beat) * 250)) finish(n, 'miss');
+      }
+    }
+    // a missed hold stays dimmed on its lane until its tail passes the line
+    for (const n of notes) {
+      if (n.keep && now >= (releaseAt.get(n.id) ?? n.finishAt)) {
+        n.keep = false;
+        releaseAt.delete(n.id);
+        renderer.remove(n);
       }
     }
     updateBlocks(now);
@@ -296,6 +344,9 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   function dispose() {
     finished = true;
+    pointerLane.clear();
+    holdByPointer.clear();
+    releaseAt.clear();
     cancelAnimationFrame(raf);
     player.stop();
     renderer.destroy();

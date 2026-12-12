@@ -62,11 +62,36 @@ class Renderer {
     this.onLanePress = null;
     this.onLaneRelease = null;
 
+    // ---- input: multi-touch, one pointer per finger ----------------------
+    // Every listener is registered on BOTH the svg and document: a finger that
+    // starts on a lane must keep being tracked after it slides off the field,
+    // and a finger that starts outside must not be lost either.
     this.svg.addEventListener('pointerdown', (e) => this._down(e));
+    this.svg.addEventListener('pointermove', (e) => this._move(e));
     this.svg.addEventListener('pointerup', (e) => this._up(e));
     this.svg.addEventListener('pointercancel', (e) => this._up(e));
-    this.svg.addEventListener('lostpointercapture', (e) => this._up(e));
-    this.svg.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('pointermove', (e) => this._move(e));
+    document.addEventListener('pointerup', (e) => this._up(e));
+    document.addEventListener('pointercancel', (e) => this._up(e));
+    // A long press on a hold used to select text / pop the iOS callout, which
+    // stole the pointer and killed the hold. Block every source of it.
+    const block = (e) => { if (this.pointers.size) { e.preventDefault(); e.stopPropagation(); return false; } };
+    for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'contextmenu',
+                     'selectstart', 'dragstart', 'gesturestart', 'click', 'dblclick']) {
+      this.svg.addEventListener(t, block, { passive: false, capture: true });
+      document.addEventListener(t, block, { passive: false, capture: true });
+    }
+    this.svg.style.setProperty('-webkit-user-select', 'none');
+    this.svg.style.setProperty('-webkit-touch-callout', 'none');
+    this.svg.style.setProperty('touch-action', 'none');
+    this.svg.style.setProperty('user-select', 'none');
+    this._docSel = () => {
+      if (!this.pointers.size) return;
+      const sel = document.getSelection();
+      if (sel && sel.type !== 'None') sel.removeAllRanges();
+    };
+    document.addEventListener('selectionchange', this._docSel);
+    this._ro = new ResizeObserver(() => this._layoutLanes());
     this._ro = new ResizeObserver(() => this._layoutLanes());
     this._ro.observe(root);
   }
@@ -124,25 +149,39 @@ class Renderer {
   }
 
   _down(e) {
+    // ignore mouse / pen buttons and double-fired events
+    if (e.button !== undefined && e.button !== 0) return;
+    if (e.isPrimary === false && e.pointerType === 'mouse') return;
     e.preventDefault();
     if (this.pointers.has(e.pointerId)) return;
     const id = this._laneAt(e.clientX, e.clientY);
     if (!id) return;
-    this.pointers.set(e.pointerId, id);
+    // remember the lane THIS finger pressed: the hold stays bound to it even if
+    // the finger slides onto another lane, so a second finger can hold another
+    // lane at the same time (true multi-touch) without stealing it
+    this.pointers.set(e.pointerId, { lane: id, startX: e.clientX, startY: e.clientY });
     try { this.svg.setPointerCapture(e.pointerId); } catch (_) {}
     this._flash(id);
-    if (this.onLanePress) this.onLanePress(id);
+    if (this.onLanePress) this.onLanePress(id, e.pointerId);
+  }
+
+  // called for every finger while it moves; only used to swallow the browser's
+  // long-press behaviour (text selection / callout) while a note is held
+  _move(e) {
+    if (this.pointers.has(e.pointerId)) e.preventDefault();
   }
 
   _up(e) {
-    if (!this.pointers.has(e.pointerId)) return;
-    const held = this.pointers.get(e.pointerId);
+    const rec = this.pointers.get(e.pointerId);
+    if (!rec) return;
+    e.preventDefault();
     this.pointers.delete(e.pointerId);
     try { this.svg.releasePointerCapture(e.pointerId); } catch (_) {}
-    // the finger may have slid to another lane: that lane is the one released
-    const now = this._laneAt(e.clientX, e.clientY);
-    if (this.onLaneRelease) this.onLaneRelease(now || held);
-    if (this.pressLane === held && !this.pointers.size) this._flash(0);
+    const held = rec.lane;
+    if (this.onLaneRelease) this.onLaneRelease(held, e.pointerId);
+    // keep the press flash on while any other finger is still down
+    if (!this.pointers.size) this._flash(0);
+    else if (this.pressLane === held) this._flash(this.pointers.values().next().value.lane);
   }
 
   _flash(id) {
@@ -199,8 +238,23 @@ class Renderer {
       const n = this.notes[i];
       const g = this.noteEls[i];
       if (!g || !g.childNodes.length) continue;
-      if (n.state === 'done' || n.state === 'miss') { g.setAttribute('opacity', 0); continue; }
       const shape = g.childNodes[0];
+      // README: a finished note disappears. A MISSED hold is the exception: it
+      // stays on the lane, dimmed, until its tail passes the judge line.
+      if (n.state === 'miss') {
+        if (n.kind !== 'hold' || !n.keep) { g.setAttribute('opacity', 0); continue; }
+        const yHead = this.yOf(n.endBeat, cursorBeat);
+        const yTail = this.yOf(n.beat, cursorBeat);
+        const top = Math.min(yHead, yTail);
+        const bottom = Math.max(yHead, yTail);
+        if (bottom < -2 || top > VB_H + 2) { g.setAttribute('opacity', 0); continue; }
+        g.setAttribute('opacity', 1);
+        shape.setAttribute('y', top);
+        shape.setAttribute('height', Math.max(bottom - top, NOTE_H));
+        shape.setAttribute('opacity', 0.25);     // dimmed, not deleted
+        continue;
+      }
+      if (n.state === 'done') { g.setAttribute('opacity', 0); continue; }
       if (n.kind === 'tap') {
         const y = this.yOf(n.beat, cursorBeat);
         if (y < -NOTE_H || y > VB_H) { g.setAttribute('opacity', 0); continue; }   // y in vh
@@ -217,11 +271,17 @@ class Renderer {
       g.setAttribute('opacity', 1);
       shape.setAttribute('y', top);
       shape.setAttribute('height', Math.max(bottom - top, NOTE_H));
-      if (n.kind === 'hold' && n.state === 'holding') shape.setAttribute('opacity', 0.4);
+      if (n.kind === 'hold') shape.setAttribute('opacity', n.state === 'holding' ? 0.4 : 0.85);
     }
   }
 
   destroy() {
+    document.removeEventListener('selectionchange', this._docSel);
+    for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'contextmenu',
+                     'selectstart', 'dragstart', 'gesturestart', 'click', 'dblclick']) {
+      document.removeEventListener(t, block, { capture: true });
+    }
+    this.pointers.clear();
     if (this._ro) this._ro.disconnect();
     if (this.svg.parentNode) this.svg.parentNode.removeChild(this.svg);
   }

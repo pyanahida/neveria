@@ -13,7 +13,7 @@ chart/              song packages (table.json + *.zip)
 
 `chart/table.json` maps a display name to a package name (without the `.zip` suffix). Each package contains `chart.txt` (Chart), `diff.txt` (Difficulty) and `music.txt` (Music file name).
 
-The file name in music.txt is located under the chart directory and does not have a .mp3 suffix, indicating that this mp3 file is used.
+The file name in music.txt is located under the chart directory (**NOT UNDER THE ZIP**) and does not have a .mp3 suffix, indicating that this mp3 file is used.
 
 ## Chart syntax
 

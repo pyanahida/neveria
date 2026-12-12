@@ -26,8 +26,18 @@ function beatToMs(beat, bpmChanges) {
   return ms;
 }
 
-export function ms2beat(ms, bpm0){ return (ms/60000)*(bpm0||120); }
-function parseChart(text) {
+// ms (song time) -> beat, honouring mid-song exbpm changes
+export function beatAtMs(ms, bpmChanges) {
+  const c = bpmChanges;
+  let beat = 0, t = 0;
+  for (let i = 0; i < c.length - 1; i++) {
+    const nextT = t + (c[i].beat - beat) * (60000 / c[i].bpm);
+    if (nextT >= ms) return beat + (ms - t) / (60000 / c[i].bpm);
+    t = nextT; beat = c[i].beat;
+  }
+  return beat + (ms - t) / (60000 / c[c.length - 1].bpm);
+}
+export function parseChart(text) {
   const lines = text.split(/\r?\n/);
   let offset = null;
   let bpmChanges = [];
@@ -72,23 +82,43 @@ function parseChart(text) {
       raw.push({ type: 'addl', beat: parseFloat(m[1]), num: +m[2] });
       continue;
     }
+    if (/^(tap|hold|block|addr|addl|exbpm)\(/.test(line)) {
+      throw new Error('cannot parse line ' + (i + 1) + ': ' + line + ' (rail ids start at 0?)');
+    }
     throw new Error('cannot parse line ' + (i + 1) + ': ' + line);
   }
 
   if (offset === null) throw new Error('missing offset(x) on the first line');
+  offset = parseFloat(String(offset));
+  if (!Number.isFinite(offset)) throw new Error("bad offset(x)");
+  offset = parseFloat(String(offset));
+  if (!Number.isFinite(offset)) throw new Error('bad offset(x)');
   if (!bpmChanges.length) throw new Error('missing bpm(x)');
   bpmChanges.sort((a, b) => a.beat - b.beat);
 
   const notes = [];
-  let laneCount = 4;
-  let nextId = 5;
+  // README: tracks are created only by addr/addl; ids continue automatically
+  let laneCount = 0;
+  let nextId = 0;
   const laneEvents = [];
 
   const ensureLane = (id) => {
-    if (id < 1 || id > laneCount) throw new Error('lane id out of range: ' + id);
+    if (!Number.isInteger(id) || id < 0 || id >= laneCount) throw new Error('lane id out of range: ' + id);
   };
 
+  // lanes that exist from beat 0 (addr/addl at time 0), in display order
+  const initial = [];
   for (const r of raw) {
+    if ((r.type === 'addr' || r.type === 'addl') && r.beat <= 0) {
+      for (let k = 0; k < r.num; k++) initial.push(nextId++);
+      laneCount += r.num;
+      r.consumed = true;
+    }
+  }
+  if (!initial.length) throw new Error('chart never adds any lane (addr/addl)');
+
+  for (const r of raw) {
+    if (r.consumed) continue;
     if (r.type === 'addr' || r.type === 'addl') {
       const atMs = beatToMs(r.beat, bpmChanges);
       const added = [];
@@ -96,6 +126,7 @@ function parseChart(text) {
         added.push(nextId++);
         laneCount++;
       }
+      r.addedIds = added;
       laneEvents.push({ atMs, mode: r.type === 'addr' ? 'right' : 'left', ids: added });
       continue;
     }
@@ -104,7 +135,7 @@ function parseChart(text) {
       notes.push({ kind: 'tap', lane: r.rail, time: beatToMs(r.beat, bpmChanges) });
       continue;
     }
-    const head = r.type === 'hold' ? r.start : r.start;
+    const head = r.start;
     const tail = r.end;
     ensureLane(r.rail);
     notes.push({
@@ -115,6 +146,14 @@ function parseChart(text) {
     });
   }
 
+  // a lane must exist before a note can be placed on it
+  const available = new Set(initial);
+  for (const r of raw) {
+    if (r.type === 'addr' || r.type === 'addl') for (const id of r.addedIds || []) available.add(id);
+  }
+  for (const n of notes) {
+    if (!available.has(n.lane)) throw new Error('note on lane ' + n.lane + ' before that lane is added');
+  }
   notes.sort((a, b) => a.time - b.time);
   laneEvents.sort((a, b) => a.atMs - b.atMs);
 
@@ -122,7 +161,9 @@ function parseChart(text) {
     offset,
     notes,
     laneEvents,
-    initialLanes: 4,
-    totalObjects: notes.filter((n) => n.kind === 'tap' || n.kind === 'hold').length,
+    initialLanes: initial,
+    bpmChanges,
+    // blocks are objects too: one block counts as a single object
+    totalObjects: notes.length,
   };
 }

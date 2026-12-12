@@ -3,7 +3,6 @@
 
 import { isDesktop, showFatal } from './device.js';
 import { parseChart, beatAtMs } from './chart.js';
-import { readZip } from './zip.js';
 import { AudioPlayer } from './audio.js';
 import { Score, judgeDelta, worseOf } from './score.js';
 import { Renderer } from './render.js';
@@ -49,6 +48,9 @@ async function loadSongList() {
   listEl.innerHTML = '';
   msg.textContent = 'loading…';
   try {
+    // README: table.json maps a display name to a package name. The package is
+    // the chart/<name>/ folder (chart.txt + diff.txt + music.txt); the mp3
+    // itself sits next to it under chart/.
     const res = await fetch('./chart/table.json', { cache: 'no-cache' });
     if (!res.ok) throw new Error('table.json not found');
     const table = await res.json();
@@ -77,28 +79,26 @@ async function startSong(zipName, songLabel) {
   const msg = document.getElementById('select-msg');
   msg.textContent = 'loading ' + zipName + '…';
   try {
-    const res = await fetch(`./chart/${encodeURIComponent(zipName)}.zip`, { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`${zipName}.zip not found`);
-    const files = await readZip(await res.arrayBuffer());
-    const chartFile = files['chart.txt'] || files['Chart.txt'];
-    if (!chartFile) throw new Error('chart.txt missing inside the package');
+    // README: each package contains chart.txt, diff.txt and music.txt.
+    const [chartRes, diffRes, nameRes] = await Promise.all([
+      fetch(`./chart/${encodeURIComponent(zipName)}/chart.txt`, { cache: 'no-cache' }),
+      fetch(`./chart/${encodeURIComponent(zipName)}/diff.txt`, { cache: 'no-cache' }),
+      fetch(`./chart/${encodeURIComponent(zipName)}/music.txt`, { cache: 'no-cache' }),
+    ]);
+    if (!chartRes.ok) throw new Error(`chart/${zipName}/chart.txt not found`);
+    if (!nameRes.ok) throw new Error(`chart/${zipName}/music.txt not found`);
+    const chart = parseChart(await chartRes.text());
+    // README: the name in music.txt lives under the chart directory (NOT inside
+    // the zip) and has no .mp3 suffix.
+    const musicName = (await nameRes.text()).trim();
+    const musicPath = `./chart/${encodeURIComponent(musicName)}.mp3`;
+    const diffName = diffRes.ok ? (await diffRes.text()).trim() : '';
+    if (!musicName) throw new Error('music.txt is empty');
 
-    // README: music.txt holds the music file name (no .mp3 suffix); default music.mp3
-    let musicName = 'music.mp3';
-    const nameTxt = files['music.txt'] || files['Music.txt'];
-    if (nameTxt) musicName = (await nameTxt.text()).trim();
-    const musicFile = files[musicName] || files[musicName + '.mp3'] || files['music.mp3'];
-    if (!musicFile) throw new Error(`music file missing inside the package (${musicName})`);
-
-    // README: diff.txt holds the difficulty label shown in game
-    let diffName = '';
-    const diffFile = files['diff.txt'] || files['Diff.txt'];
-    if (diffFile) diffName = (await diffFile.text()).trim();
-
-    const chart = parseChart(await chartFile.text());
-    const musicBytes = await musicFile.bytes();
     const player = new AudioPlayer();
-    await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
+    const mres = await fetch(musicPath, { cache: 'no-cache' });
+    if (!mres.ok) throw new Error(`${musicName}.mp3 not found under chart/`);
+    await player.load(await mres.arrayBuffer());
 
     show('game');
     msg.textContent = '';

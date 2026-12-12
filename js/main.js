@@ -80,26 +80,31 @@ async function startSong(zipName, songLabel) {
     const res = await fetch(`./chart/${encodeURIComponent(zipName)}.zip`, { cache: 'no-cache' });
     if (!res.ok) throw new Error(`${zipName}.zip not found`);
     const files = await readZip(await res.arrayBuffer());
+    const base = `./chart/${zipName.includes('/') ? zipName.slice(0, zipName.lastIndexOf('/') + 1) : ''}`;
 
-    // README: chart.txt is required; diff.txt / music.txt are optional.
     const chartEntry = pickFile(files, 'chart.txt');
     if (!chartEntry) throw new Error('chart.txt missing inside the package');
 
-    // README: music.txt holds the music file name (no .mp3 suffix); default music.mp3
+    // music.txt names the audio file (no .mp3 suffix). README: that mp3 lives
+    // under chart/, next to the package - NOT inside the zip.
     let musicName = 'music.mp3';
     const nameEntry = pickFile(files, 'music.txt');
     if (nameEntry) musicName = (await nameEntry.text()).trim();
-    let musicEntry = pickFile(files, musicName) || pickFile(files, musicName + '.mp3');
-    if (!musicEntry) musicEntry = pickFile(files, 'music.mp3');
-    if (!musicEntry) throw new Error(`music file missing inside the package (${musicName})`);
+    let musicRes = await fetch(base + encodeURIComponent(musicName) + '.mp3', { cache: 'no-cache' });
+    if (!musicRes.ok) musicRes = await fetch(base + encodeURIComponent(musicName), { cache: 'no-cache' });
+    if (!musicRes.ok) {
+      // fallback: an old-style package that really ships the audio inside the zip
+      const inside = pickFile(files, musicName) || pickFile(files, musicName + '.mp3') || pickFile(files, 'music.mp3');
+      if (!inside) throw new Error(`music file not found: chart/${musicName}.mp3`);
+      musicRes = new Response(await inside.bytes());
+    }
 
-    // README: diff.txt holds the difficulty label
     let diffName = '';
     const diffEntry = pickFile(files, 'diff.txt');
     if (diffEntry) diffName = (await diffEntry.text()).trim();
 
     const chart = parseChart(await chartEntry.text());
-    const musicBytes = await musicEntry.bytes();
+    const musicBytes = new Uint8Array(await musicRes.arrayBuffer());
     const player = new AudioPlayer();
     await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
 
@@ -112,6 +117,7 @@ async function startSong(zipName, songLabel) {
     msg.textContent = 'failed to start: ' + err.message;
   }
 }
+
 
 function stopGame() {
   if (game) {

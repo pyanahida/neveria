@@ -9,6 +9,8 @@ const JUDGE_LINE_Y = 95;           // judge line at y=95vh, colour #fff
 const NOTE_H = 4;                  // tap height: 4vh
 const LOOKAHEAD_BEATS = 4;         // beats between the top edge and the line
 const LANE_GAP = 0.6;              // gap between lanes, in vh units
+const FX_MS = 260;                 // hit-burst lifetime on the judge line
+const FX_FADE_MS = 200;            // fade part of that lifetime
 const COLORS = { tap: '#ffffff', hold: '#ffffff', block: '#ffd400' };
 const TRACK_COLOR = '#888';        // README: track boundary #888
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -32,10 +34,12 @@ class Renderer {
     this.railsG = el('g', {});
     this.notesG = el('g', {});
     this.fxG = el('g', {});
+    this.fxG2 = el('g', {});          // hit bursts, pinned to the judge line
     this.hitG = el('g', {});          // hit areas on top: a tap anywhere on a lane counts
     this.svg.appendChild(this.railsG);
     this.svg.appendChild(this.notesG);
     this.svg.appendChild(this.fxG);
+    this.svg.appendChild(this.fxG2);
     this.svg.appendChild(this.hitG);
     this.judgeLine = el('line', {
       x1: 0, y1: JUDGE_LINE_Y, x2: VB_W, y2: JUDGE_LINE_Y,
@@ -106,7 +110,7 @@ class Renderer {
     document.addEventListener('pointermove', (e) => this._pMove(e));
     document.addEventListener('pointerup', (e) => this._pUp(e));
     document.addEventListener('pointercancel', (e) => this._pUp(e));
-    this._ro = new ResizeObserver(() => this._layoutLanes());
+    this._ro = new ResizeObserver(() => { this._box = null; this._layoutLanes(); });
     this._ro.observe(root);
   }
 
@@ -117,8 +121,21 @@ class Renderer {
     return this._touchEnd;
   }
 
+  // The same handler is registered on the svg AND on document (a finger that
+  // slides off the svg must still release). Without this guard the event would
+  // be delivered twice - once per target - and the second delivery could settle
+  // another finger's hold. Cheap, allocation-free, per-event dedupe.
+  _take(e) {
+    const id = e.timeStamp || 0;
+    if (this._lastEvt === e && this._lastSeq === id) return true;
+    this._lastEvt = e;
+    this._lastSeq = id;
+    return false;
+  }
+
   // ---- touch based input (primary path on phones) ------------------------
   _tStart(e) {
+    if (this._take(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const list = e.changedTouches || [];
@@ -133,12 +150,14 @@ class Renderer {
   }
 
   _tMove(e) {
+    if (this._take(e)) return;
     if (!this.pointers.size) return;
     e.preventDefault();
     e.stopPropagation();
   }
 
   _tEnd(e) {
+    if (this._take(e)) return;
     if (!this.pointers.size) return;
     e.preventDefault();
     e.stopPropagation();
@@ -223,20 +242,84 @@ class Renderer {
         fill: 'transparent', stroke: TRACK_COLOR, 'stroke-width': 0.4,
         'shape-rendering': 'crispEdges', 'pointer-events': 'none',
       }));
-      this.rects.set(id, { x, w: wU, center: x + wU / 2 });
-      const hit = el('rect', { x, y: 0, width: wU, height: VB_H, fill: 'transparent' });
+      this.rects.set(id, { x, w: wU, center: x + wU / 2, fx: this._fxSlot(x, wU) });
+      // kept for hit-area semantics; lane resolution itself is geometric (_laneAt)
+      const hit = el('rect', { x, y: 0, width: wU, height: VB_H, fill: 'transparent', 'pointer-events': 'all' });
       this.hitG.appendChild(hit);
       this.hitAreas.push({ id, el: hit });
     });
   }
 
-  // logical lane under a client point (0 = outside every lane)
+  // logical lane under a client point (0 = outside every lane).
+  // DO NOT use getBoundingClientRect per lane here: every lane is a child of the
+  // same stretched svg, and in Chrome/Safari each rect reports the svg's FULL box
+  // (0..width). Every tap then resolved to lane 1, so a second finger could never
+  // reach another lane. Convert the point into viewBox units with the svg's own
+  // box instead - exact, and allocation-free.
   _laneAt(px, py) {
+    // Primary path: geometry in viewBox units. Rect-based hit testing is NOT
+    // used - inside a stretched svg every child rect reports the svg's full box
+    // in Chrome/Safari, which made every tap resolve to lane 1.
+    const box = this._box || (this._box = this.svg.getBoundingClientRect());
+    const bw = box.width || 1;
+    const bh = box.height || 1;
+    const x = ((px - box.left) / bw) * VB_W;
+    const y = ((py - box.top) / bh) * VB_H;
+    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;
     for (const h of this.hitAreas) {
-      const b = h.el.getBoundingClientRect();
-      if (px >= b.left && px <= b.right && py >= b.top && py <= b.bottom) return h.id;
+      const r = this.rects.get(h.id);
+      if (r && x >= r.x && x <= r.x + r.w) return h.id;
     }
     return 0;
+  }
+
+  // ---- hit burst on the judge line -------------------------------------
+  // The README allows exactly ONE svg, so the effect is an <image> inside that
+  // svg: the single-svg rule holds and the asset stays a plain file we never
+  // draw ourselves. It is pinned to (this lane x the judge line) no matter WHERE
+  // on the lane the finger touched, and fades out over FX_MS.
+  _fxSlot(x, w) {
+    const g = el('g', { opacity: 0, 'pointer-events': 'none' });
+    // 20x20 px effect: keep the asset's square aspect ratio, scaled so its height
+    // is 20 user units (20/100 of the viewport height) and centred on the lane at
+    // y=95vh. Width derives from the height so it is never stretched.
+    const FX_SIZE = 20;
+    const fxW = (FX_SIZE * VB_W) / VB_H;
+    const img = el('image', {
+      x: x + w / 2 - fxW / 2, y: JUDGE_LINE_Y - FX_SIZE / 2,
+      width: fxW, height: FX_SIZE,
+      preserveAspectRatio: 'none', 'pointer-events': 'none',
+    });
+    img.setAttribute('href', '');
+    img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', '');
+    g.appendChild(img);
+    this.fxG2.appendChild(g);
+    return { g, img, until: 0, src: '' };
+  }
+
+  // kind: 'perfect' | 'good' -> asset/perfect.svg | asset/good.svg
+  hitFx(lane, kind) {
+    if (kind !== 'perfect' && kind !== 'good') return;
+    const rect = this.rects.get(lane);
+    if (!rect || !rect.fx) return;
+    const url = `asset/${kind}.svg`;
+    if (rect.fx.src !== url) {
+      rect.fx.img.setAttribute('href', url);
+      rect.fx.img.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
+      rect.fx.src = url;
+    }
+    rect.fx.until = performance.now() + FX_MS;   // restart the fade
+    rect.fx.g.setAttribute('opacity', 1);
+  }
+
+  _tickFx(now) {
+    for (const rect of this.rects.values()) {
+      const fx = rect && rect.fx;
+      if (!fx || !fx.until) continue;
+      const left = fx.until - now;
+      if (left <= 0) { fx.until = 0; fx.g.setAttribute('opacity', 0); }
+      else fx.g.setAttribute('opacity', Math.min(1, left / FX_FADE_MS));
+    }
   }
 
   _flash(id) {
@@ -288,6 +371,7 @@ class Renderer {
   }
 
   frame(cursorBeat) {
+    this._tickFx(performance.now());
     if (!this.noteEls.length) return;
     for (let i = 0; i < this.notes.length; i++) {
       const n = this.notes[i];
@@ -333,10 +417,17 @@ class Renderer {
   destroy() {
     document.removeEventListener('selectionchange', this._docSel);
     for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel', 'contextmenu',
-                     'selectstart', 'dragstart', 'gesturestart', 'click', 'dblclick']) {
-      document.removeEventListener(t, block, { capture: true });
+                     'selectstart', 'dragstart', 'gesturestart', 'gesturechange', 'gestureend',
+                     'click', 'dblclick']) {
+      this.svg.removeEventListener(t, this._block, { capture: true });
+      document.removeEventListener(t, this._block, { capture: true });
+    }
+    for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      this.svg.removeEventListener(t, this._pick(t), { capture: true });
+      document.removeEventListener(t, this._pick(t), { capture: true });
     }
     this.pointers.clear();
+    this.fxG2.textContent = '';
     if (this._ro) this._ro.disconnect();
     if (this.svg.parentNode) this.svg.parentNode.removeChild(this.svg);
   }

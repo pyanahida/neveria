@@ -200,6 +200,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     if (!lane || finished) return;
     const logical = lane;
     holdingLane.add(logical);
+    if (pointerLane.has(pointerId)) return;   // already registered for this finger
     pointerLane.set(pointerId, logical);
     if ((blockCount.get(logical) || 0) > 0) {
       // README: tapping a lane showing a yellow bar auto-breaks the combo;
@@ -240,12 +241,17 @@ function createGame(chart, player, metaSong, metaDiff) {
         if (holdByLane.get(logical) === cand) holdByLane.delete(logical);
         finish(cand, 'miss');
       } else {
-        setJudge('hold', 'perfect');
+        renderer.hitFx(logical, cand.head);   // head accepted -> burst on the line
+        setJudge('hold', cand.head);
       }
       return;
     }
     const tap = nearest(logical, 'tap', now);
-    if (tap) finish(tap, judgeDelta(tap.time - now));
+    if (tap) {
+      const r = judgeDelta(tap.time - now);
+      renderer.hitFx(logical, r);      // burst sits on the judge line, not on the finger
+      finish(tap, r);
+    }
   }
 
   function onRelease(lane, pointerId) {

@@ -219,7 +219,11 @@ function createGame(chart, player, metaSong, metaDiff) {
     // held down on this lane stays with its hold, so another finger (or a
     // re-tap) can never steal or duplicate it.
     const latched = holdByLane.get(logical);
-    if (latched && latched.state === 'holding') return;
+    if (latched && latched.state === 'holding') {
+      // this finger (or another) is already holding this lane's hold: ignore
+      holdByPointer.set(pointerId, latched);
+      return;
+    }
     // a hold head inside the window starts the hold
     const cand = nearest(logical, 'hold', now);
     if (cand) {
@@ -250,9 +254,10 @@ function createGame(chart, player, metaSong, metaDiff) {
     // another finger may still be holding this lane down
     const stillDown = [...pointerLane.values()].some((l) => l === logical);
     if (logical && !stillDown) holdingLane.delete(logical);
-    // only the finger that pressed this hold can release it
-    let hold = holdByPointer.get(pointerId) || null;
-    if (!hold && logical) hold = holdByLane.get(logical) || null;
+    // ONLY the finger that started this hold may release it. Falling back to
+    // holdByLane let a second finger's liftoff settle (and miss) the first
+    // finger's hold - that was the "only one finger works" bug.
+    const hold = holdByPointer.get(pointerId) || null;
     holdByPointer.delete(pointerId);
     if (!hold || hold.state === 'miss' || hold.finished) return;
     if (hold.releaseLane && holdByLane.get(hold.releaseLane) === hold) holdByLane.delete(hold.releaseLane);

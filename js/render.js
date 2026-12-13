@@ -63,10 +63,8 @@ class Renderer {
     this.hitAreas = [];                // screen order -> {id, el}
     // pointerId -> { lane, startX, startY, el }. Every finger is tracked on its
     // OWN id, so pressing a second finger can never disturb the first one.
-    this.pointers = new Map();
+    this.pointers = new Map(); // fingers down, mirrored from LaneInput for the press flash
     this.pressLane = 0;                // lane currently flashed
-    this.onLanePress = null;
-    this.onLaneRelease = null;
     // A long press used to select text / pop the iOS callout, which fired
     // pointercancel and killed every hold. Block it for the whole session.
     // Only swallowed while fingers are actually down, so normal long-press
@@ -92,206 +90,20 @@ class Renderer {
     };
     document.addEventListener('selectionchange', this._docSel);
 
-    // ---- input: one independent touch per finger -------------------------
-    // Touch events keep fingers apart by `identifier` (pointer events can be
-    // coalesced or retargeted by the browser, which made the second finger
-    // cancel the first). Each finger is bound to the lane it went down on.
-    this._touchStart = (e) => this._tStart(e);
-    this._touchMove = (e) => this._tMove(e);
-    this._touchEnd = (e) => this._tEnd(e);
-    for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-      this.svg.addEventListener(t, this._pick(t), { passive: false, capture: true });
-      document.addEventListener(t, this._pick(t), { passive: false, capture: true });
-    }
-    this.svg.addEventListener('pointerdown', (e) => this._pDown(e));
-    this.svg.addEventListener('pointermove', (e) => this._pMove(e));
-    this.svg.addEventListener('pointerup', (e) => this._pUp(e));
-    this.svg.addEventListener('pointercancel', (e) => this._pUp(e));
-    document.addEventListener('pointermove', (e) => this._pMove(e));
-    document.addEventListener('pointerup', (e) => this._pUp(e));
-    document.addEventListener('pointercancel', (e) => this._pUp(e));
     this._ro = new ResizeObserver(() => { this._box = null; this._layoutLanes(); });
     this._ro.observe(root);
   }
 
-  // touchstart / touchmove go to the same handler; touchend/touchcancel to another
-  _pick(t) {
-    if (t === 'touchstart') return this._touchStart;
-    if (t === 'touchmove') return this._touchMove;
-    return this._touchEnd;
-  }
-
-  // The same handler is registered on the svg AND on document (a finger that
-  // slides off the svg must still release). Without this guard the event would
-  // be delivered twice - once per target - and the second delivery could settle
-  // another finger's hold. Cheap, allocation-free, per-event dedupe.
-  _take(e) {
-    // Dedupe the SAME native event delivered twice (once on the svg, once on
-    // document). Keying on `e.timeStamp` was wrong: touchstart/move/end share
-    // one timestamp within a frame (and it can be 0), so from the second finger's
-    // first touchstart onward every event looked like a duplicate and was
-    // dropped - which is why extra fingers "did nothing". Identify events per
-    // type instead, and never dedupe touchend/touchcancel (a real release must
-    // always reach the game).
-    const k = e.type;
-    if (k === 'touchend' || k === 'touchcancel') return false;
-    const t = e.timeStamp || 0;
-    if (this._lastEvt === e) return true;
-    if (this._lastKey === k && this._lastSeq === t && e.target === this._lastTarget) return true;
-    this._lastEvt = e;
-    this._lastKey = k;
-    this._lastSeq = t;
-    this._lastTarget = e.target;
-    return false;
-  }
-
-  // ---- touch based input (primary path on phones) ------------------------
-  _tStart(e) {
-    if (this._take(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const list = e.changedTouches || [];
-    for (const t of list) {
-      if (this.pointers.has(t.identifier)) continue;
-      const lane = this._laneAt(t.clientX, t.clientY);
-      if (!lane) continue;
-      this.pointers.set(t.identifier, { lane, startX: t.clientX, startY: t.clientY, el: null });
-      this._flash(lane);
-      if (this.onLanePress) this.onLanePress(lane, 'T' + t.identifier);
-    }
-  }
-
-  _tMove(e) {
-    if (this._take(e)) return;
-    if (!this.pointers.size) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }
-
-  _tEnd(e) {
-    if (this._take(e)) return;
-    if (!this.pointers.size) return;
-    e.preventDefault();
-    e.stopPropagation();
-    for (const t of (e.changedTouches || [])) {
-      const rec = this.pointers.get(t.identifier);
-      if (!rec) continue;
-      this.pointers.delete(t.identifier);
-      if (this.onLaneRelease) this.onLaneRelease(rec.lane, 'T' + t.identifier);
-    }
-    if (!this.pointers.size) this._flash(0);
-    else this._flash(this.pointers.values().next().value.lane);
-  }
-
-  // ---- pointer based input (fallback / desktop test) ----------------------
-  _pDown(e) {
-    if (e.button !== undefined && e.button !== 0) return;
-    if (this.pointers.has(e.pointerId)) return;
-    e.preventDefault();
-    const lane = this._laneAt(e.clientX, e.clientY);
-    if (!lane) return;
-    this.pointers.set(e.pointerId, { lane, startX: e.clientX, startY: e.clientY, el: null });
-    try { this.svg.setPointerCapture(e.pointerId); } catch (_) {}
+  // LaneInput -> renderer: flash the lane while a finger is down.
+  fingerDown(fingerId, lane) {
+    this.pointers.set(fingerId, lane);
     this._flash(lane);
-    if (this.onLanePress) this.onLanePress(lane, e.pointerId);
   }
-
-  _pMove(e) {
-    if (!this.pointers.has(e.pointerId)) return;
-    e.preventDefault();
-  }
-
-  _pUp(e) {
-    const rec = this.pointers.get(e.pointerId);
-    if (!rec) return;
-    e.preventDefault();
-    this.pointers.delete(e.pointerId);
-    try { this.svg.releasePointerCapture(e.pointerId); } catch (_) {}
-    if (this.onLaneRelease) this.onLaneRelease(rec.lane, e.pointerId);
-    if (!this.pointers.size) this._flash(0);
-    else this._flash(this.pointers.values().next().value.lane);
-  }
-
-  // Every finger currently held, as [{id, lane}] - used to rebuild input state
-  // (e.g. after a layout change) without losing fingers that are already down.
-  activePointers() {
-    return [...this.pointers.entries()].map(([id, r]) => ({ id, lane: r.lane }));
-  }
-
-  setMeta(songName, diffName) {
-    this.songText.textContent = songName || '';
-    this.diffText.textContent = diffName || '';
-  }
-
-  // ---- lanes -------------------------------------------------------------
-  // ids are logical lane ids that become visible from now on. 'right' appends
-  // them on the right edge, 'left' on the left edge (ids keep counting up).
-  addLanes(ids, mode) {
-    if (mode === 'left') this.laneOrder = [...ids, ...this.laneOrder];
-    else this.laneOrder = [...this.laneOrder, ...ids];
-    this._layoutLanes();
-    this._layoutNotes();
-    this._relayoutFx();
-    return this.laneOrder.slice();
-  }
-
-  _layoutLanes() {
-    this.railsG.textContent = '';
-    this.hitG.textContent = '';
-    this.hitAreas = [];
-    this.rects.clear();
-    const total = this.laneOrder.length;
-    if (!total) return;
-    // The viewBox is 100x100 and preserveAspectRatio='none', so x units are just
-    // percentages of the width: lanes must be laid out in viewBox units, NOT in vh
-    // units. (Using vh units made the width negative on portrait phones, where
-    // vw/vh < 1, which hid every rail and every note.)
-    const gapU = Math.min(LANE_GAP, (VB_W / total) * 0.25);
-    const wU = (VB_W - gapU * (total - 1)) / total;
-    this.laneOrder.forEach((id, i) => {
-      const x = i * (wU + gapU);
-      this.railsG.appendChild(el('rect', {
-        x, y: 0, width: wU, height: VB_H,
-        fill: 'transparent', stroke: TRACK_COLOR, 'stroke-width': 0.4,
-        'shape-rendering': 'crispEdges', 'pointer-events': 'none',
-      }));
-      this.rects.set(id, { x, w: wU, center: x + wU / 2, fx: this._fxSlot(x, wU) });
-      // kept for hit-area semantics; lane resolution itself is geometric (_laneAt)
-      const hit = el('rect', { x, y: 0, width: wU, height: VB_H, fill: 'transparent', 'pointer-events': 'all' });
-      this.hitG.appendChild(hit);
-      this.hitAreas.push({ id, el: hit });
-    });
-  }
-
-  // 逻辑轨 -> [{id, x, w}]（viewBox 单位），供输入层做命中判定
-  laneRects() {
-    return this.hitAreas.map((h) => {
-      const r = this.rects.get(h.id);
-      return { id: h.id, x: r.x, w: r.w };
-    });
-  }
-
-  // logical lane under a client point (0 = outside every lane).
-  // DO NOT use getBoundingClientRect per lane here: every lane is a child of the
-  // same stretched svg, and in Chrome/Safari each rect reports the svg's FULL box
-  // (0..width). Every tap then resolved to lane 1, so a second finger could never
-  // reach another lane. Convert the point into viewBox units with the svg's own
-  // box instead - exact, and allocation-free.
-  _laneAt(px, py) {
-    // Primary path: geometry in viewBox units. Rect-based hit testing is NOT
-    // used - inside a stretched svg every child rect reports the svg's full box
-    // in Chrome/Safari, which made every tap resolve to lane 1.
-    const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
-    const bw = box.width || 1;
-    const bh = box.height || 1;
-    const x = ((px - box.left) / bw) * VB_W;
-    const y = ((py - box.top) / bh) * VB_H;
-    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;
-    for (const h of this.hitAreas) {
-      const r = this.rects.get(h.id);
-      if (r && x >= r.x && x <= r.x + r.w) return h.id;
-    }
-    return 0;
+  fingerUp(fingerId) {
+    this.pointers.delete(fingerId);
+    let keep = 0;
+    for (const l of this.pointers.values()) { keep = l; break; }
+    this._flash(keep);
   }
 
   // ---- hit burst on the judge line -------------------------------------
@@ -372,6 +184,63 @@ class Renderer {
     this.hl.setAttribute('x', rect.x);
     this.hl.setAttribute('width', rect.w);
     this.hl.setAttribute('opacity', id ? 0.12 : 0);
+  }
+
+
+  // ---- lanes -------------------------------------------------------------
+  // 逻辑轨 -> 屏幕区间。轨与轨之间留 LANE_GAP 的缝，等分 100 单位宽。
+  _layoutLanes() {
+    const n = this.laneOrder.length;
+    if (!n) return;
+    const w = VB_W / n - LANE_GAP;
+    this.rects.clear();
+    this.railsG.textContent = '';
+    this.hitG.textContent = '';
+    this.laneOrder.forEach((id, i) => {
+      const x = i * (VB_W / n) + LANE_GAP / 2;
+      const rect = { id, x, w, center: x + w / 2, fx: this.rects.get(id) && this.rects.get(id).fx };
+      this.rects.set(id, rect);
+      this.railsG.appendChild(el('line', {
+        x1: x, y1: 0, x2: x, y2: VB_H, stroke: TRACK_COLOR, 'stroke-width': 0.3, 'pointer-events': 'none',
+      }));
+      this.railsG.appendChild(el('line', {
+        x1: x + w, y1: 0, x2: x + w, y2: VB_H, stroke: TRACK_COLOR, 'stroke-width': 0.3, 'pointer-events': 'none',
+      }));
+      // 整条轨都是命中区：点轨上任意位置都能判定
+      this.hitG.appendChild(el('rect', {
+        x, y: 0, width: w, height: VB_H, fill: 'transparent', 'pointer-events': 'all',
+      }));
+      if (!rect.fx) rect.fx = this._fxSlot(x, w);
+      rect.fx.place(this._box && this._box.width ? this._box : this.svg.getBoundingClientRect());
+    });
+    this._relayoutFx();
+  }
+
+  // LaneInput 用：逻辑轨 id -> {x, w}（viewBox 单位）
+  laneRects() {
+    return this.laneOrder.map((id) => {
+      const r = this.rects.get(id);
+      return { id, x: r.x, w: r.w };
+    });
+  }
+
+  // 曲目信息（左下曲名 / 右下难度）
+  setMeta(song, diff) {
+    this.songText.textContent = song || '';
+    this.diffText.textContent = diff || '';
+  }
+
+  // 轨道增减（谱面 laneEvents）：新顺序重排，特效跟着重建位置
+  addLanes(ids, mode) {
+    const cur = this.laneOrder.slice();
+    if (mode === 'right') {
+      for (const id of ids) if (!cur.includes(id)) cur.push(id);
+    } else {
+      for (const id of ids) cur.splice(cur.indexOf(id), 1);
+    }
+    this.laneOrder = cur;
+    this._layoutLanes();
+    this._layoutNotes();
   }
 
   // ---- notes -------------------------------------------------------------
@@ -464,10 +333,6 @@ class Renderer {
                      'click', 'dblclick']) {
       this.svg.removeEventListener(t, this._block, { capture: true });
       document.removeEventListener(t, this._block, { capture: true });
-    }
-    for (const t of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-      this.svg.removeEventListener(t, this._pick(t), { capture: true });
-      document.removeEventListener(t, this._pick(t), { capture: true });
     }
     this.pointers.clear();
     for (const rect of this.rects.values()) if (rect.fx && rect.fx.img) rect.fx.img.remove();

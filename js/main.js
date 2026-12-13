@@ -69,6 +69,15 @@ async function loadSongList() {
 
 let game = null;
 
+// music.txt == single 0x00 byte: no audio, the run is timed by the system clock.
+class SilentPlayer {
+  constructor() { this.started = false; this.durationMs = 0; this._t0 = 0; this._paused = 0; }
+  async load() {}
+  async play() { this._t0 = performance.now(); this.started = true; }
+  positionMs() { return performance.now() - this._t0 - this._paused; }
+  dispose() { this.started = false; }
+}
+
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -88,9 +97,16 @@ async function startSong(zipName, songLabel) {
 
     // music.txt names the audio file (no .mp3 suffix). README: that mp3 lives
     // under chart/, next to the package - NOT inside the zip.
+    let silent = false;
     let musicName = 'music.mp3';
     const nameEntry = pickFile(files, 'music.txt');
-    if (nameEntry) musicName = (await nameEntry.text()).trim();
+    if (nameEntry) {
+      const raw = await nameEntry.arrayBuffer();
+      const bytes = new Uint8Array(raw);
+      // music.txt whose only byte is 0x00 => a song without music.
+      silent = bytes.length === 1 && bytes[0] === 0x00;
+      if (!silent) musicName = new TextDecoder().decode(raw).trim();
+    }
     let musicRes = await fetch(base + encodeURIComponent(musicName) + '.mp3', { cache: 'no-cache' });
     if (!musicRes.ok) musicRes = await fetch(base + encodeURIComponent(musicName), { cache: 'no-cache' });
     if (!musicRes.ok) {
@@ -105,9 +121,14 @@ async function startSong(zipName, songLabel) {
     if (diffEntry) diffName = (await diffEntry.text()).trim();
 
     const chart = parseChart(await chartEntry.text());
-    const musicBytes = new Uint8Array(await musicRes.arrayBuffer());
-    const player = new AudioPlayer();
-    await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
+    let player;
+    if (silent) {
+      player = new SilentPlayer();
+    } else {
+      const musicBytes = new Uint8Array(await musicRes.arrayBuffer());
+      player = new AudioPlayer();
+      await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
+    }
 
     show('game');
     msg.textContent = '';
@@ -186,6 +207,8 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   // ---- 输入：每根手指独立链，只往判定核心里塞事件 ----
   const input = new LaneInput(stage, renderer.svg, (fingerId, lane, type) => {
+    if (type === 'down') renderer.fingerDown(fingerId, lane);
+    else renderer.fingerUp(fingerId);
     judge.push(fingerId, lane, type);
   });
   input.setLanes(renderer.laneRects());
@@ -230,6 +253,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     const now = songMs();
     const cb = beatAtMs(Math.max(now, 0), chart.bpmChanges);
     msPerBeat = msPerBeatFor(cb);
+    if(window.__PROBE)window.__PROBE({cb:+cb.toFixed(2),notes:notes.filter(n=>!n.finished).map(n=>n.kind+n.lane+String(n.beat)),slots:[...judge.slots.entries()].map(([k,v])=>k+"->L"+v.lane)});
     judge.update(cb);
     updateLaneEvents(now);
     updateBlocks(now);

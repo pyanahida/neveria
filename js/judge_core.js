@@ -101,7 +101,8 @@ export class HoldJudge {
       // 提前松手 = miss（README）；尾部窗口内松手 = 取头尾较差者
       // README 只规定"提前松手 = miss"：没松手就一直算握着，松手即按尾部当前
       // 时刻判（晚松不降级），不再用固定窗口卡晚松手。
-      this._finish(n, worseOf(n.head, judgeDelta(this._err(n.endBeat, cursorBeat, msPerBeat))), cursorBeat, msPerBeat);
+      const late = this._err(n.endBeat, cursorBeat, msPerBeat) < -W_GOOD;
+      this._finish(n, late ? worseOf(n.head,'good') : worseOf(n.head, judgeDelta(this._err(n.endBeat, cursorBeat, msPerBeat))), cursorBeat, msPerBeat);
       return;
     }
 

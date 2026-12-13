@@ -153,7 +153,7 @@ class Renderer {
     const list = e.changedTouches || [];
     for (const t of list) {
       if (this.pointers.has(t.identifier)) continue;
-      const lane = this._laneAt(t.clientX, t.clientY);
+      const lane = this._laneAt(t.clientX, t.clientY, this._cursorBeat || 0);
       if (!lane) continue;
       this.pointers.set(t.identifier, { lane, startX: t.clientX, startY: t.clientY, el: null });
       this._flash(lane);
@@ -188,7 +188,7 @@ class Renderer {
     if (e.button !== undefined && e.button !== 0) return;
     if (this.pointers.has(e.pointerId)) return;
     e.preventDefault();
-    const lane = this._laneAt(e.clientX, e.clientY);
+    const lane = this._laneAt(e.clientX, e.clientY, this._cursorBeat || 0);
     if (!lane) return;
     this.pointers.set(e.pointerId, { lane, startX: e.clientX, startY: e.clientY, el: null });
     try { this.svg.setPointerCapture(e.pointerId); } catch (_) {}
@@ -269,21 +269,40 @@ class Renderer {
   // (0..width). Every tap then resolved to lane 1, so a second finger could never
   // reach another lane. Convert the point into viewBox units with the svg's own
   // box instead - exact, and allocation-free.
-  _laneAt(px, py) {
+  _laneAt(px, py, cursorBeatAt) {
     // Primary path: geometry in viewBox units. Rect-based hit testing is NOT
     // used - inside a stretched svg every child rect reports the svg's full box
     // in Chrome/Safari, which made every tap resolve to lane 1.
     const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     const bw = box.width || 1;
     const bh = box.height || 1;
-    const x = ((px - box.left) / bw) * VB_W;
-    const y = ((py - box.top) / bh) * VB_H;
-    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;
+    const fx = (px - box.left) / bw;
+    const fy = (py - box.top) / bh;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return 0;
+    const x = fx * VB_W;
+    // Notes are drawn at yOf(beat) = cursorY - (beat-cursorBeat)/4*95, so the beat
+    // under the finger is cursorBeat + (cursorY - fy*100)/4. Judging the press on
+    // that beat (see main.js) keeps the touch and the picture on the same clock.
+    const cy = this._cursorY != null ? this._cursorY : JUDGE_LINE_Y;
+    this._touchBeat = (cursorBeatAt || 0) + (cy - fy * VB_H) / LOOKAHEAD_BEATS;
+    let lane = 0;
     for (const h of this.hitAreas) {
       const r = this.rects.get(h.id);
-      if (r && x >= r.x && x <= r.x + r.w) return h.id;
+      if (r && x >= r.x && x <= r.x + r.w) { lane = h.id; break; }
     }
-    return 0;
+    this._touchLane = lane;
+    return lane;
+  }
+
+  // Beat under the most recent finger-down (paired with _touchLane by main.js).
+  touchBeat() {
+    return this._touchBeat;
+  }
+  // Beat under the JUDGE LINE right now (not under a finger): used by main.js to
+  // judge on the same clock the player sees once a drift is detected.
+  touchBeatNow() {
+    if (this._cursorY == null) return null;
+    return (this._cursorBeat || 0) + (this._cursorY - JUDGE_LINE_Y) / LOOKAHEAD_BEATS;
   }
 
   // ---- hit burst on the judge line -------------------------------------
@@ -314,7 +333,7 @@ class Renderer {
       img.style.width = side + 'px';
       img.style.height = side + 'px';                      // same -> always square
       img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
-      img.style.top = ((JUDGE_LINE_Y / VB_H) * H - side / 2) + 'px';   // judge line
+      img.style.top = '0px';                                          // moved per frame
     };
     g.place(box0);
     this.root.appendChild(img);
@@ -350,6 +369,11 @@ class Renderer {
   _tickFx(now) {
     for (const rect of this.rects.values()) {
       const fx = rect && rect.fx;
+      if (fx && fx.img && fx.img.style) {
+        const b = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
+        const H = (b && b.height ? b.height : 1);
+        fx.img.style.top = (((JUDGE_LINE_Y / VB_H) * H - parseFloat(fx.img.style.width || '0') / 2) || 0) + 'px';
+      }
       if (!fx || !fx.until) continue;
       const left = fx.until - now;
       if (left <= 0) { fx.until = 0; fx.img.style.opacity = '0'; }
@@ -406,6 +430,8 @@ class Renderer {
   }
 
   frame(cursorBeat) {
+    this._cursorBeat = cursorBeat;
+    this._cursorY = this.yOf(0, cursorBeat);
     this._tickFx(performance.now());
     if (!this.noteEls.length) return;
     for (let i = 0; i < this.notes.length; i++) {
@@ -468,4 +494,4 @@ class Renderer {
     if (this.svg.parentNode) this.svg.parentNode.removeChild(this.svg);
   }
 }
-export { Renderer, JUDGE_LINE_Y, VB_W, VB_H };
+export { Renderer, JUDGE_LINE_Y, VB_W, VB_H, LOOKAHEAD_BEATS };

@@ -121,13 +121,6 @@ class Renderer {
     return this._touchEnd;
   }
 
-  // A finger is identified by its touch `identifier` ONLY. Two fingers can share
-  // one timeStamp, and one target, so anything else mis-identifies them.
-  _tid(e) {
-    const l = e.changedTouches && e.changedTouches[0];
-    return l ? 'T' + l.identifier : null;
-  }
-
   // The same handler is registered on the svg AND on document (a finger that
   // slides off the svg must still release). Without this guard the event would
   // be delivered twice - once per target - and the second delivery could settle
@@ -159,13 +152,7 @@ class Renderer {
     e.stopPropagation();
     const list = e.changedTouches || [];
     for (const t of list) {
-      // Already tracked (same finger, or a duplicated delivery of the same
-      // event): NEVER re-press - a second press from the same finger made
-      // main.js settle the hold it was already holding as a miss.
-      if (this.pointers.has(t.identifier)) {
-        e.preventDefault();
-        continue;
-      }
+      if (this.pointers.has(t.identifier)) continue;
       const lane = this._laneAt(t.clientX, t.clientY);
       if (!lane) continue;
       this.pointers.set(t.identifier, { lane, startX: t.clientX, startY: t.clientY, el: null });
@@ -182,14 +169,8 @@ class Renderer {
   }
 
   _tEnd(e) {
-    // Never dedupe a release: touchcancel must reach the game even if a
-    // touchstart with the same timestamp was dropped.
-    const releasing = this._tid(e);
-    const had = releasing ? this.pointers.has(releasing.slice(1) | 0) : false;
-    if (!had) {
-      if (releasing) e.preventDefault();
-      return;
-    }
+    if (this._take(e)) return;
+    if (!this.pointers.size) return;
     e.preventDefault();
     e.stopPropagation();
     for (const t of (e.changedTouches || [])) {
@@ -205,11 +186,6 @@ class Renderer {
   // ---- pointer based input (fallback / desktop test) ----------------------
   _pDown(e) {
     if (e.button !== undefined && e.button !== 0) return;
-    // A real touch is already being handled by the touch path. Browsers fire a
-    // compatibility mouse/pointer sequence ~300ms after a tap; letting it
-    // through pressed a lane again (killing the finger's hold) and released it
-    // right away - "after a few taps, nothing can be hit any more".
-    if (this.pointers.size) { e.preventDefault(); e.stopPropagation(); return; }
     if (this.pointers.has(e.pointerId)) return;
     e.preventDefault();
     const lane = this._laneAt(e.clientX, e.clientY);
@@ -226,10 +202,6 @@ class Renderer {
   }
 
   _pUp(e) {
-    // Compatibility mouse events must never release a finger's hold.
-    if (e.isPrimary === false && this.pointers.size && !this.pointers.has(e.pointerId)) {
-      e.preventDefault(); return;
-    }
     const rec = this.pointers.get(e.pointerId);
     if (!rec) return;
     e.preventDefault();
@@ -291,6 +263,14 @@ class Renderer {
     });
   }
 
+  // 逻辑轨 -> [{id, x, w}]（viewBox 单位），供输入层做命中判定
+  laneRects() {
+    return this.hitAreas.map((h) => {
+      const r = this.rects.get(h.id);
+      return { id: h.id, x: r.x, w: r.w };
+    });
+  }
+
   // logical lane under a client point (0 = outside every lane).
   // DO NOT use getBoundingClientRect per lane here: every lane is a child of the
   // same stretched svg, and in Chrome/Safari each rect reports the svg's FULL box
@@ -338,9 +318,7 @@ class Renderer {
     g.place = (box) => {
       const W = (box && box.width ? box.width : box0.width) || 1;
       const H = (box && box.height ? box.height : box0.height) || 1;
-      // One lane wide, and exactly as tall as it is wide: the asset can never be
-      // stretched, whatever the screen shape is.
-      const side = Math.max(Math.round((w / VB_W) * W), 1);   // lane width, in css px
+      const side = Math.max((w / VB_W) * W, 1);            // lane width, in css px
       img.style.width = side + 'px';
       img.style.height = side + 'px';                      // same -> always square
       img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre

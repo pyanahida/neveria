@@ -5,10 +5,11 @@ import { isDesktop, showFatal } from './device.js';
 import { parseChart, beatAtMs } from './chart.js';
 import { readZip, pickFile } from './zip.js';
 import { AudioPlayer } from './audio.js';
-import { Score, judgeDelta, worseOf } from './score.js';
+import { Score } from './score.js';
 import { Renderer } from './render.js';
+import { HoldJudge } from './judge_core.js';
+import { LaneInput } from './input.js';
 
-const MISS_AFTER_MS = 70;   // |error| > 70 ms is a miss (see README)
 const AUDIO_HANG_MS = 120;  // Web Audio keeps rendering a little past the buffer end
 
 const screens = {
@@ -118,7 +119,6 @@ async function startSong(zipName, songLabel) {
   }
 }
 
-
 function stopGame() {
   if (game) {
     game.dispose();
@@ -136,175 +136,65 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   const score = new Score(chart.totalObjects);
   const laneEvents = chart.laneEvents.map((e, i) => ({ ...e, id: i, done: false }));
-  const holdByLane = new Map();     // logical lane -> note latched by the finger that pressed it
-  const holdByPointer = new Map();  // pointerId -> note (each finger owns its own hold)
   const blockCount = new Map();     // logical lane -> overlapping active blocks
   const blocksBroken = new Set();   // blocks that already broke the combo
-  const pointerLane = new Map();    // pointerId -> lane that finger went down on
-  const holdingLane = new Set();    // lanes that currently have a finger down
-  const heldEarly = new Map();     // hold.id -> early release already settled
-  // DECLARED: this Map was only ever .set()/.get()/.clear()-ed and never created,
-  // so the first note finish threw ReferenceError and killed the whole rAF loop -
-  // the svg froze while the music (separate Web Audio clock) kept playing.
-  const releaseAt = new Map();     // note.id -> ms when its tail window closed (miss linger)
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
     judge: document.getElementById('hud-judge'),
   };
 
-  // README: a missed hold is NOT deleted - it stays on the lane, dimmed, until
-  // its tail reaches the judge line (i.e. until the hold would have ended).
-  const heldDown = (lane) => holdingLane.has(lane) ||
-    [...holdByLane.values()].some((n) => n.releaseLane === lane && n.state === 'holding');
-
   let raf = 0;
   let finished = false;
+  let msPerBeat = 60000 / (chart.bpmChanges && chart.bpmChanges.length ? chart.bpmChanges[0].bpm : 120);
 
   function setJudge(text, cls) {
     hud.judge.textContent = text || '';
     hud.judge.className = cls || '';
   }
 
-  // README: offset(x) is how far the chart runs ahead of the music, so a note's
-  // song time is compared against music time + offset.
-  const songNow = () => player.positionMs() + chart.offset;
+  // ---- 画面时钟：判定与音符渲染共用同一个 beat -> 音画偏移不可能再产生 ----
+  // songMs 是音乐位置；offset 是谱面声明的音乐领先量；drift 留作音画校准余量。
+  let driftMs = 0;
+  const songMs = () => player.positionMs() + chart.offset + driftMs;
 
-  function nearest(logical, kind, now) {
-    let best = null;
-    let bestErr = Infinity;
-    for (const n of notes) {
-      if (n.state !== 'idle' || n.kind !== kind || n.lane !== logical) continue;
-      const err = Math.abs(n.time - now);
-      if (err <= MISS_AFTER_MS && err < bestErr) { bestErr = err; best = n; }
-    }
-    return best;
-  }
-
-  function finish(note, result) {
-    if (note.finished) return;
-    note.finished = true;
-    note.state = result === 'miss' ? 'miss' : 'done';
-    note.finishAt = songNow();
-    if (note.kind === 'hold') {
-      for (const [pid, n] of holdByPointer) if (n === note) holdByPointer.delete(pid);
-      if (note.releaseLane && holdByLane.get(note.releaseLane) === note) holdByLane.delete(note.releaseLane);
-      if (result === 'miss') {
-        // keep rendering it (dimmed) until the tail passes the judge line
-        note.keep = true;
-        releaseAt.set(note.id, Math.max(note.endTime, note.finishAt));
-      }
-    }
-    renderer.remove(note);
-    score.add(result);
-    setJudge(result, result);
-  }
-
-  // A finger can only ever own ONE hold. Latching a second one (or re-latching
-  // the same one) used to drop the first, whose state stayed 'holding' with no
-  // owner: nothing could ever release it, so it ran to the frame loop's
-  // late-miss branch and died right after the head -> "only the first frame of a
-  // hold is ever judged". The old hold is settled first; if it is still being
-  // held, it stays owned by its own finger and this press does not take it.
-  function latchHold(pointerId, logical, note) {
-    const prev = holdByPointer.get(pointerId) || null;
-    if (prev && prev !== note && prev.state === 'holding' && !prev.finished) {
-      holdByPointer.delete(pointerId);
-      if (prev.releaseLane && holdByLane.get(prev.releaseLane) === prev) holdByLane.delete(prev.releaseLane);
-      heldEarly.set(prev.id, true);
-      finish(prev, 'miss');
-    }
-    note.state = 'holding';
-    note.releaseLane = logical;
-    note.pointerId = pointerId;
-    holdByLane.set(logical, note);
-    holdByPointer.set(pointerId, note);
-  }
-
-  function onPress(lane, pointerId) {
-    if (!lane || finished) return;
-    const logical = lane;
-    holdingLane.add(logical);
-    if (pointerLane.has(pointerId)) return;   // already registered for this finger
-    pointerLane.set(pointerId, logical);
-    if ((blockCount.get(logical) || 0) > 0) {
-      // README: tapping a lane showing a yellow bar auto-breaks the combo;
-      // the bar itself is still judged when it ends.
+  // ---- 判定核心 ----
+  const judge = new HoldJudge({
+    notes,
+    nowMs: songMs,
+    msPerBeat: () => msPerBeat,
+    isBlocked: (lane) => (blockCount.get(lane) || 0) > 0,
+    onBreakBlock: (lane) => {
       score.breakCombo();
       for (const n of notes) {
-        if (n.kind === 'block' && n.lane === logical && n.active && !blocksBroken.has(n.id)) {
+        if (n.kind === 'block' && n.lane === lane && n.active && !blocksBroken.has(n.id)) {
           blocksBroken.add(n.id);
           break;
         }
       }
       setJudge('miss', 'miss');
-      return;
-    }
-    const now = songNow();
-    // README: tapping anywhere on a lane triggers that lane. A hold already
-    // latched on this lane stays with its own finger; another finger pressing
-    // the same lane simply does not get it (it never steals or replaces it).
-    const latched = holdByLane.get(logical);
-    if (latched && latched.state === 'holding' && !latched.finished) {
-      holdByPointer.set(pointerId, latched);
-      return;
-    }
-    const cand = nearest(logical, 'hold', now);
-    if (cand) {
-      cand.head = judgeDelta(cand.time - now);
-      latchHold(pointerId, logical, cand);
-      if (cand.head === 'miss') {
-        // head outside the window: the whole hold is one miss, settled now. It
-        // must NOT be cleared by this same finger's touchend.
-        holdByPointer.delete(pointerId);
-        if (holdByLane.get(logical) === cand) holdByLane.delete(logical);
-        finish(cand, 'miss');
-      } else {
-        renderer.hitFx(logical, cand.head);   // head accepted -> burst on the line
-        setJudge('hold', cand.head);
-      }
-      return;
-    }
-    const tap = nearest(logical, 'tap', now);
-    if (tap) {
-      const r = judgeDelta(tap.time - now);
-      renderer.hitFx(logical, r);      // burst sits on the judge line, not on the finger
-      finish(tap, r);
-    }
-  }
+    },
+    onFx: (lane, kind) => renderer.hitFx(lane, kind),
+    onJudge: (kind) => setJudge(kind, kind),
+    onFinish: (note, result) => {
+      renderer.remove(note);
+      score.add(result);
+      setJudge(result, result);
+    },
+    onLingerEnd: (note) => renderer.remove(note),
+  });
 
-  function onRelease(lane, pointerId) {
-    const logical = lane;
-    pointerLane.delete(pointerId);
-    // another finger may still be holding this lane down
-    const stillDown = [...pointerLane.values()].some((l) => l === logical);
-    if (logical && !stillDown) holdingLane.delete(logical);
-    // ONLY the finger that latched this hold may release it. Falling back to
-    // holdByLane let a second finger's liftoff settle (and miss) the first
-    // finger's hold - that was the "only one finger works" bug.
-    const hold = holdByPointer.get(pointerId) || null;
-    holdByPointer.delete(pointerId);
-    if (!hold || hold.state === 'miss' || hold.finished) return;
-    if (hold.releaseLane && holdByLane.get(hold.releaseLane) === hold) holdByLane.delete(hold.releaseLane);
-    if (heldEarly.has(hold.id)) {          // already settled as an early release
-      heldEarly.delete(hold.id);
-      return;
-    }
-    // released before the tail window -> miss (README: releasing early is a miss)
-    if (songNow() < hold.endTime - MISS_AFTER_MS) {
-      finish(hold, 'miss');
-      return;
-    }
-    finish(hold, worseOf(hold.head, judgeDelta(hold.endTime - songNow())));
-  }
-
-  renderer.onLanePress = onPress;
-  renderer.onLaneRelease = onRelease;
+  // ---- 输入：每根手指独立链，只往判定核心里塞事件 ----
+  const input = new LaneInput(stage, renderer.svg, (fingerId, lane, type) => {
+    judge.push(fingerId, lane, type);
+  });
+  input.setLanes(renderer.laneRects());
 
   function updateLaneEvents(now) {
     while (laneEvents.length && laneEvents[0].atMs <= now) {
       const ev = laneEvents.shift();
       renderer.addLanes(ev.ids, ev.mode);
+      input.setLanes(renderer.laneRects());
     }
   }
 
@@ -319,7 +209,8 @@ function createGame(chart, player, metaSong, metaDiff) {
         n.active = false;
         blockCount.set(n.lane, Math.max((blockCount.get(n.lane) || 1) - 1, 0));
         blocksBroken.delete(n.id);
-        finish(n, 'perfect');       // the bar itself is one object
+        score.add('perfect');       // the bar itself is one object
+        n.finished = true;
       }
     }
   }
@@ -327,46 +218,23 @@ function createGame(chart, player, metaSong, metaDiff) {
   function frame() {
     if (finished) return;
     try {
-      step(songNow());
+      step();
     } catch (err) {
-      // never let one bad note kill the render loop (that froze the whole playfield)
+      // 单个音符出错绝不能再把整条渲染循环带走（旧版一报错画面就冻住）
       console.error('frame error', err);
     }
     raf = requestAnimationFrame(frame);
   }
 
-  function step(now) {
+  function step() {
+    const now = songMs();
+    const cb = beatAtMs(Math.max(now, 0), chart.bpmChanges);
+    msPerBeat = msPerBeatFor(cb);
+    judge.update(cb);
     updateLaneEvents(now);
-
-    for (const n of notes) {
-      if (n.finished || n.kind === 'block') continue;
-      if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
-        finish(n, 'miss');                            // never tapped in time
-      } else if (n.state === 'holding' && now - n.endTime > MISS_AFTER_MS) {
-        // the tail window is over and the finger never lifted: the game waits for
-        // the real pointerup (a finger lifted late must still count as a release),
-        // so only miss once the hold has visibly run past its end on screen.
-        // README: a hold survives as long as the finger stays down. With no
-        // owner left (e.g. the finger was cancelled) it misses once its tail
-        // window is over.
-        const owned = [...holdByPointer.values()].includes(n);
-        // Never miss a hold while its own finger is still down, however late the
-        // tail is (a late release is judged on the real touchend).
-        if (owned || heldDown(n.releaseLane)) continue;
-        if (now - n.endTime > MISS_AFTER_MS) finish(n, 'miss');
-      }
-    }
-    // a missed hold stays dimmed on its lane until its tail passes the line
-    for (const n of notes) {
-      if (n.keep && now >= (releaseAt.get(n.id) ?? n.finishAt)) {
-        n.keep = false;
-        releaseAt.delete(n.id);
-        renderer.remove(n);
-      }
-    }
     updateBlocks(now);
 
-    renderer.frame(beatAtMs(now, chart.bpmChanges));
+    renderer.frame(cb);
     hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
     hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
 
@@ -374,11 +242,20 @@ function createGame(chart, player, metaSong, metaDiff) {
     if (player.started && now >= player.durationMs + AUDIO_HANG_MS) endRun();
   }
 
+  // 当前 beat 所处的 bpm 区间 -> 每拍毫秒（支持谱面中途变速）
+  function msPerBeatFor(beat) {
+    const c = chart.bpmChanges;
+    let bpm = c[c.length - 1].bpm;
+    for (let i = 0; i < c.length; i++) if (c[i].beat <= beat) bpm = c[i].bpm;
+    return 60000 / bpm;
+  }
+
   function endRun() {
     if (finished) return;
     finished = true;
     cancelAnimationFrame(raf);
-    for (const n of notes) if (!n.finished && n.kind !== 'block') finish(n, 'miss');
+    input.enable(false);
+    for (const n of notes) if (!n.finished && n.kind !== 'block') { n.finished = true; score.add('miss'); }
     player.stop();
     document.getElementById('result-body').innerHTML = `
       <div>score ${Math.floor(score.final).toLocaleString('en-US')}</div>
@@ -388,16 +265,22 @@ function createGame(chart, player, metaSong, metaDiff) {
     show('result');
   }
 
+  // 切到后台时浏览器会削弱/暂停 rAF 与音频，回来后音画位置会跳。这里把所有
+  // 还按着的手指当抬起处理，宁可多判一次也不要留下"永远握着"的 hold。
+  const onHide = () => {
+    if (document.hidden) { input.flushCancel(); judge.reset(); }
+  };
+  document.addEventListener('visibilitychange', onHide);
+
   function dispose() {
     finished = true;
-    pointerLane.clear();
-    holdByPointer.clear();
-    heldEarly.clear();
-    releaseAt.clear();
+    document.removeEventListener('visibilitychange', onHide);
+    input.destroy();
+    judge.reset();
     cancelAnimationFrame(raf);
     player.stop();
     renderer.destroy();
   }
 
-  return { start() { raf = requestAnimationFrame(frame); }, dispose };
+  return { start() { input.enable(true); raf = requestAnimationFrame(frame); }, dispose };
 }

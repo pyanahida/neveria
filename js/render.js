@@ -71,14 +71,8 @@ class Renderer {
     // pointercancel and killed every hold. Block it for the whole session.
     // Only swallowed while fingers are actually down, so normal long-press
     // elsewhere on the page (e.g. the home list) keeps working.
-    // A plain touchmove must NEVER be swallowed. Chrome fires compatibility
-    // mouse events (and synthesises click/contextmenu) after a touch ends; with
-    // fingers still down that path used to cancel the whole gesture. Clicks are
-    // only blocked while a finger is actually down, and touch input is never
-    // touched here - it has its own pass-through handlers below.
     this._block = (e) => {
-      if (e.type === 'touchstart' || e.type === 'touchmove' || e.type === 'touchend' || e.type === 'touchcancel') return;
-      if (e.type === 'click' && !this.pointers.size) return;
+      if (!this.pointers.size) return;
       e.preventDefault(); e.stopPropagation(); return false;
     };
     for (const t of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart',
@@ -127,6 +121,13 @@ class Renderer {
     return this._touchEnd;
   }
 
+  // A finger is identified by its touch `identifier` ONLY. Two fingers can share
+  // one timeStamp, and one target, so anything else mis-identifies them.
+  _tid(e) {
+    const l = e.changedTouches && e.changedTouches[0];
+    return l ? 'T' + l.identifier : null;
+  }
+
   // The same handler is registered on the svg AND on document (a finger that
   // slides off the svg must still release). Without this guard the event would
   // be delivered twice - once per target - and the second delivery could settle
@@ -158,8 +159,14 @@ class Renderer {
     e.stopPropagation();
     const list = e.changedTouches || [];
     for (const t of list) {
-      if (this.pointers.has(t.identifier)) continue;
-      const lane = this._laneAt(t.clientX, t.clientY, this._cursorBeat || 0);
+      // Already tracked (same finger, or a duplicated delivery of the same
+      // event): NEVER re-press - a second press from the same finger made
+      // main.js settle the hold it was already holding as a miss.
+      if (this.pointers.has(t.identifier)) {
+        e.preventDefault();
+        continue;
+      }
+      const lane = this._laneAt(t.clientX, t.clientY);
       if (!lane) continue;
       this.pointers.set(t.identifier, { lane, startX: t.clientX, startY: t.clientY, el: null });
       this._flash(lane);
@@ -171,11 +178,18 @@ class Renderer {
     if (this._take(e)) return;
     if (!this.pointers.size) return;
     e.preventDefault();
+    e.stopPropagation();
   }
 
   _tEnd(e) {
-    if (this._take(e)) return;
-    if (!this.pointers.size) return;
+    // Never dedupe a release: touchcancel must reach the game even if a
+    // touchstart with the same timestamp was dropped.
+    const releasing = this._tid(e);
+    const had = releasing ? this.pointers.has(releasing.slice(1) | 0) : false;
+    if (!had) {
+      if (releasing) e.preventDefault();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     for (const t of (e.changedTouches || [])) {
@@ -190,11 +204,15 @@ class Renderer {
 
   // ---- pointer based input (fallback / desktop test) ----------------------
   _pDown(e) {
-    if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;   // touch path handles it
     if (e.button !== undefined && e.button !== 0) return;
+    // A real touch is already being handled by the touch path. Browsers fire a
+    // compatibility mouse/pointer sequence ~300ms after a tap; letting it
+    // through pressed a lane again (killing the finger's hold) and released it
+    // right away - "after a few taps, nothing can be hit any more".
+    if (this.pointers.size) { e.preventDefault(); e.stopPropagation(); return; }
     if (this.pointers.has(e.pointerId)) return;
     e.preventDefault();
-    const lane = this._laneAt(e.clientX, e.clientY, this._cursorBeat || 0);
+    const lane = this._laneAt(e.clientX, e.clientY);
     if (!lane) return;
     this.pointers.set(e.pointerId, { lane, startX: e.clientX, startY: e.clientY, el: null });
     try { this.svg.setPointerCapture(e.pointerId); } catch (_) {}
@@ -208,6 +226,10 @@ class Renderer {
   }
 
   _pUp(e) {
+    // Compatibility mouse events must never release a finger's hold.
+    if (e.isPrimary === false && this.pointers.size && !this.pointers.has(e.pointerId)) {
+      e.preventDefault(); return;
+    }
     const rec = this.pointers.get(e.pointerId);
     if (!rec) return;
     e.preventDefault();
@@ -275,34 +297,21 @@ class Renderer {
   // (0..width). Every tap then resolved to lane 1, so a second finger could never
   // reach another lane. Convert the point into viewBox units with the svg's own
   // box instead - exact, and allocation-free.
-  _laneAt(px, py, cursorBeatAt) {
+  _laneAt(px, py) {
     // Primary path: geometry in viewBox units. Rect-based hit testing is NOT
     // used - inside a stretched svg every child rect reports the svg's full box
     // in Chrome/Safari, which made every tap resolve to lane 1.
     const box = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     const bw = box.width || 1;
     const bh = box.height || 1;
-    const fx = (px - box.left) / bw;
-    const fy = (py - box.top) / bh;
-    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return 0;
-    const x = fx * VB_W;
-    // Notes are drawn at yOf(beat) = cursorY - (beat-cursorBeat)/4*95, so the beat
-    // under the finger is cursorBeat + (cursorY - fy*100)/4. Judging the press on
-    // that beat (see main.js) keeps the touch and the picture on the same clock.
-    const cy = this._cursorY != null ? this._cursorY : JUDGE_LINE_Y;
-    this._touchBeat = (cursorBeatAt || 0) + (cy - fy * VB_H) / LOOKAHEAD_BEATS;
-    let lane = 0;
+    const x = ((px - box.left) / bw) * VB_W;
+    const y = ((py - box.top) / bh) * VB_H;
+    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;
     for (const h of this.hitAreas) {
       const r = this.rects.get(h.id);
-      if (r && x >= r.x && x <= r.x + r.w) { lane = h.id; break; }
+      if (r && x >= r.x && x <= r.x + r.w) return h.id;
     }
-    this._touchLane = lane;
-    return lane;
-  }
-
-  // Beat under the most recent finger-down (paired with _touchLane by main.js).
-  touchBeat() {
-    return this._touchBeat;
+    return 0;
   }
 
   // ---- hit burst on the judge line -------------------------------------
@@ -329,7 +338,9 @@ class Renderer {
     g.place = (box) => {
       const W = (box && box.width ? box.width : box0.width) || 1;
       const H = (box && box.height ? box.height : box0.height) || 1;
-      const side = Math.max((w / VB_W) * W, 1);            // lane width, in css px
+      // One lane wide, and exactly as tall as it is wide: the asset can never be
+      // stretched, whatever the screen shape is.
+      const side = Math.max(Math.round((w / VB_W) * W), 1);   // lane width, in css px
       img.style.width = side + 'px';
       img.style.height = side + 'px';                      // same -> always square
       img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
@@ -425,8 +436,6 @@ class Renderer {
   }
 
   frame(cursorBeat) {
-    this._cursorBeat = cursorBeat;
-    this._cursorY = this.yOf(0, cursorBeat);
     this._tickFx(performance.now());
     if (!this.noteEls.length) return;
     for (let i = 0; i < this.notes.length; i++) {
@@ -489,4 +498,4 @@ class Renderer {
     if (this.svg.parentNode) this.svg.parentNode.removeChild(this.svg);
   }
 }
-export { Renderer, JUDGE_LINE_Y, VB_W, VB_H, LOOKAHEAD_BEATS };
+export { Renderer, JUDGE_LINE_Y, VB_W, VB_H };

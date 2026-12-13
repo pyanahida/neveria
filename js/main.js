@@ -169,8 +169,6 @@ function createGame(chart, player, metaSong, metaDiff) {
   // README: offset(x) is how far the chart runs ahead of the music, so a note's
   // song time is compared against music time + offset.
   const songNow = () => player.positionMs() + chart.offset;
-  // beat -> song time, inverse of beatAtMs (local chart tempo, no exbpm drift)
-  const beatToSongMs = (beat) => chart.offset + beat * (60000 / (chart.bpmChanges[0] ? chart.bpmChanges[0].bpm : 120));
 
   function nearest(logical, kind, now) {
     let best = null;
@@ -242,11 +240,7 @@ function createGame(chart, player, metaSong, metaDiff) {
       setJudge('miss', 'miss');
       return;
     }
-    // Judge against the beat the finger is visually on (renderer.touchBeat),
-    // not just the audio clock: on a phone the two differ and a hold pressed
-    // right on the line was thrown out as a 70ms+ miss.
-    const tb = renderer.touchBeat();
-    const now = (tb != null) ? beatToSongMs(tb) : songNow();
+    const now = songNow();
     // README: tapping anywhere on a lane triggers that lane. A hold already
     // latched on this lane stays with its own finger; another finger pressing
     // the same lane simply does not get it (it never steals or replaces it).
@@ -335,7 +329,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     try {
       step(songNow());
     } catch (err) {
-      // never let one bad note kill the render loop (that froze the whole svg)
+      // never let one bad note kill the render loop (that froze the whole playfield)
       console.error('frame error', err);
     }
     raf = requestAnimationFrame(frame);
@@ -356,7 +350,10 @@ function createGame(chart, player, metaSong, metaDiff) {
         // owner left (e.g. the finger was cancelled) it misses once its tail
         // window is over.
         const owned = [...holdByPointer.values()].includes(n);
-        if (!owned && !heldDown(n.releaseLane) && now - n.endTime > MISS_AFTER_MS) finish(n, 'miss');
+        // Never miss a hold while its own finger is still down, however late the
+        // tail is (a late release is judged on the real touchend).
+        if (owned || heldDown(n.releaseLane)) continue;
+        if (now - n.endTime > MISS_AFTER_MS) finish(n, 'miss');
       }
     }
     // a missed hold stays dimmed on its lane until its tail passes the line

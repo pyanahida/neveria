@@ -71,8 +71,14 @@ class Renderer {
     // pointercancel and killed every hold. Block it for the whole session.
     // Only swallowed while fingers are actually down, so normal long-press
     // elsewhere on the page (e.g. the home list) keeps working.
+    // A plain touchmove must NEVER be swallowed. Chrome fires compatibility
+    // mouse events (and synthesises click/contextmenu) after a touch ends; with
+    // fingers still down that path used to cancel the whole gesture. Clicks are
+    // only blocked while a finger is actually down, and touch input is never
+    // touched here - it has its own pass-through handlers below.
     this._block = (e) => {
-      if (!this.pointers.size) return;
+      if (e.type === 'touchstart' || e.type === 'touchmove' || e.type === 'touchend' || e.type === 'touchcancel') return;
+      if (e.type === 'click' && !this.pointers.size) return;
       e.preventDefault(); e.stopPropagation(); return false;
     };
     for (const t of ['contextmenu', 'selectstart', 'dragstart', 'gesturestart',
@@ -165,7 +171,6 @@ class Renderer {
     if (this._take(e)) return;
     if (!this.pointers.size) return;
     e.preventDefault();
-    e.stopPropagation();
   }
 
   _tEnd(e) {
@@ -185,6 +190,7 @@ class Renderer {
 
   // ---- pointer based input (fallback / desktop test) ----------------------
   _pDown(e) {
+    if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;   // touch path handles it
     if (e.button !== undefined && e.button !== 0) return;
     if (this.pointers.has(e.pointerId)) return;
     e.preventDefault();
@@ -298,12 +304,6 @@ class Renderer {
   touchBeat() {
     return this._touchBeat;
   }
-  // Beat under the JUDGE LINE right now (not under a finger): used by main.js to
-  // judge on the same clock the player sees once a drift is detected.
-  touchBeatNow() {
-    if (this._cursorY == null) return null;
-    return (this._cursorBeat || 0) + (this._cursorY - JUDGE_LINE_Y) / LOOKAHEAD_BEATS;
-  }
 
   // ---- hit burst on the judge line -------------------------------------
   // The README allows exactly ONE svg, so the effect is an <image> inside that
@@ -333,7 +333,7 @@ class Renderer {
       img.style.width = side + 'px';
       img.style.height = side + 'px';                      // same -> always square
       img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
-      img.style.top = '0px';                                          // moved per frame
+      img.style.top = ((JUDGE_LINE_Y / VB_H) * H - side / 2) + 'px';   // judge line
     };
     g.place(box0);
     this.root.appendChild(img);
@@ -369,11 +369,6 @@ class Renderer {
   _tickFx(now) {
     for (const rect of this.rects.values()) {
       const fx = rect && rect.fx;
-      if (fx && fx.img && fx.img.style) {
-        const b = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
-        const H = (b && b.height ? b.height : 1);
-        fx.img.style.top = (((JUDGE_LINE_Y / VB_H) * H - parseFloat(fx.img.style.width || '0') / 2) || 0) + 'px';
-      }
       if (!fx || !fx.until) continue;
       const left = fx.until - now;
       if (left <= 0) { fx.until = 0; fx.img.style.opacity = '0'; }

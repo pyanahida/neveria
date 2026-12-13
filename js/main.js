@@ -169,32 +169,6 @@ function createGame(chart, player, metaSong, metaDiff) {
   // README: offset(x) is how far the chart runs ahead of the music, so a note's
   // song time is compared against music time + offset.
   const songNow = () => player.positionMs() + chart.offset;
-  // ---- audio/visual drift self-calibration --------------------------------
-  // Symptom: the head burst fires (press accepted) but the hold dies as a miss
-  // on the very next check. That happens when the audio clock used for judging
-  // and the beat the player sees on screen disagree by more than the 70 ms
-  // window (Android WebView audio latency, player.positionMs() lagging, ...).
-  // Every accepted hit is a ground-truth sample (the player pressed what they
-  // saw on the line): measured this way, a persistent median offset is the
-  // drift, and judging switches to the visual beat clock. It re-converges in a
-  // few hits and never needs a manual calibration step.
-  const OFF = { n: 0, med: 0 };
-  let useVisualClock = false;
-  function sampleOffset(note, now) {
-    const d = note.time - now;                 // >0 => audio clock is early
-    if (!isFinite(d) || Math.abs(d) > 2000) return;
-    OFF.n++;
-    const a = OFF.n <= 8 ? Math.min(OFF.n, 5) : 9;   // keep last ~9, median of up to 5
-    OFF.med = OFF.n <= 8
-      ? (OFF.med * (OFF.n - 1) + d) / OFF.n
-      : OFF.med + Math.sign(d - OFF.med) * (1 / a) * Math.abs(d - OFF.med) * 2;
-    if (OFF.n >= 3 && Math.abs(OFF.med) > 25) useVisualClock = true;
-  }
-  const judgeNow = () => {
-    if (!useVisualClock) return songNow();
-    const tb = renderer.touchBeatNow();
-    return tb != null ? beatToSongMs(tb) : songNow();
-  };
   // beat -> song time, inverse of beatAtMs (local chart tempo, no exbpm drift)
   const beatToSongMs = (beat) => chart.offset + beat * (60000 / (chart.bpmChanges[0] ? chart.bpmChanges[0].bpm : 120));
 
@@ -272,7 +246,7 @@ function createGame(chart, player, metaSong, metaDiff) {
     // not just the audio clock: on a phone the two differ and a hold pressed
     // right on the line was thrown out as a 70ms+ miss.
     const tb = renderer.touchBeat();
-    const now = judgeNow();
+    const now = (tb != null) ? beatToSongMs(tb) : songNow();
     // README: tapping anywhere on a lane triggers that lane. A hold already
     // latched on this lane stays with its own finger; another finger pressing
     // the same lane simply does not get it (it never steals or replaces it).
@@ -284,7 +258,6 @@ function createGame(chart, player, metaSong, metaDiff) {
     const cand = nearest(logical, 'hold', now);
     if (cand) {
       cand.head = judgeDelta(cand.time - now);
-      sampleOffset(cand, now);
       latchHold(pointerId, logical, cand);
       if (cand.head === 'miss') {
         // head outside the window: the whole hold is one miss, settled now. It
@@ -302,7 +275,6 @@ function createGame(chart, player, metaSong, metaDiff) {
     if (tap) {
       const r = judgeDelta(tap.time - now);
       renderer.hitFx(logical, r);      // burst sits on the judge line, not on the finger
-      sampleOffset(tap, now);
       finish(tap, r);
     }
   }
@@ -325,12 +297,11 @@ function createGame(chart, player, metaSong, metaDiff) {
       return;
     }
     // released before the tail window -> miss (README: releasing early is a miss)
-    const rel = judgeNow();
-    if (rel < hold.endTime - MISS_AFTER_MS) {
+    if (songNow() < hold.endTime - MISS_AFTER_MS) {
       finish(hold, 'miss');
       return;
     }
-    finish(hold, worseOf(hold.head, judgeDelta(hold.endTime - rel)));
+    finish(hold, worseOf(hold.head, judgeDelta(hold.endTime - songNow())));
   }
 
   renderer.onLanePress = onPress;

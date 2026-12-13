@@ -37,13 +37,53 @@ One entry per line. The first line must be `offset(x)`.
 | `bpm(x)` / `exbpm(beat, new_bpm)` | set BPM via `bpm`; BPM may change mid-song at `beat` via `exbpm` |
 | `tap(rail, beat)` | hit once on `rail` at `beat` |
 | `hold(rail, start, end)` | keep holding from `start` to `end` |
-| `block(rail, start, end)` | yellow bar; tapping this lane auto-breaks combo |
+| `block(rail, start, end)` | yellow bar; tapping this lane auto-breaks combo; block does not increase combo |
 | `addr(beat, num)` or `addl(beat, num)` | append `num` lanes on the right or left at `beat`; ids continue automatically |
+
+Covers
+
+The cover will obscure the screen rendering but not prevent clicks. Render as opaque `#E00`.
+
+- create:
+    + syntax: `cover(beat, name, x, y, width, height, turn=0)`
+    + beat: When was it created.
+    + name: A string that supports escaped characters. eg: `"Here's \"op\""`.
+    + x, y: The coordinates of the top left corner of the rectangle when created, with units of vw and vh respectively.
+    + width, height: The width at creation, with units of vw and vh respectively.
+    + turn: Optional, default is 0, indicating the initial rotation angle in degrees.
+
+- move:
+    + syntax: `movec(name, start, end, dx, dy)`
+    + name: getElementByName.
+    + start: When do it start moving at a constant speed
+    + end: When do it end moving at a constant speed
+    + dx, dy: The movement amount during the motion process, where positive indicates right/down, and negative indicates left/up, with units of vw and vh respectively.
+
+- turn:
+    + syntax: `turnc(name, start, end, deg, type, place)`
+    + name: getElementByName.
+    + start: When did it start spinning at a constant speed.
+    + end: When did it finish spinning at a constant speed.
+    + deg: How many degrees does it rotate during the process.
+    + type: 1 represents clockwise, and 0 represents counterclockwise.
+    + place: The rotating anchor whose point is a two-character string consisting of the letters "l", "c", and "r", without quotation marks. Its definition is shown in the table below
+
+- delete:
+    + `delc(name, beat)`
+
+| 2nd char | l | c | r |
+| --- | --- | --- | --- |
+| l | Top left corner | Upper midpoint | upper right corner |
+| c | Left midpoint | center | Right midpoint |
+| r | lower left | Midpoint of the bottom | lower right |
+
+<!--
 
 beat: One beat is equivalent to one quarter note. For example, the rhythm sequence of two bars is as follows:
 
 \(\text{X -}\)
 
+-->
 ## Judgement and scoring
 
 Windows by absolute time error: 0–25 ms perfect, 25–70 ms good, 70 ms+ miss.
@@ -57,6 +97,10 @@ Windows by absolute time error: 0–25 ms perfect, 25–70 ms good, 70 ms+ miss.
     - final score(display on screen) = \(\lfloor 0.9b + 10^{6}c\rfloor\).
 
 ## Play page
+
+At the beginning of the game, there are **four tracks** by default, and the numbering is automatically adjusted based on the addition or subtraction of tracks.
+
+For example, adding one track to the right. Since the original four tracks are numbered 1 to 4, the fifth track is naturally numbered sequentially as 5. Similarly, adding two tracks to the left will result in them being automatically numbered 0 and -1.
 
 It only contains one `<svg>`, with a width of `100vw` and a height of `100vh`.
 
@@ -83,3 +127,5 @@ opening `index.html` via `file://` will not work. Song charts are provided by
 the author only.
 
 Except for the files under `/chart`, which were written by pyanahida, all other files in this repository were written by Tencent Yuanbao, with the design idea derived from pyanahida
+
+

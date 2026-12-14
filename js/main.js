@@ -5,10 +5,12 @@ import { isDesktop, showFatal } from './device.js';
 import { parseChart, beatAtMs } from './chart.js';
 import { readZip, pickFile } from './zip.js';
 import { AudioPlayer } from './audio.js';
-import { Score, judgeDelta, worseOf } from './score.js';
+import { Score } from './score.js';
 import { Renderer } from './render.js';
+import { HoldJudge } from './judge_core.js';
+import { LaneInput } from './input.js';
+import { CoverLayer } from './cover.js';
 
-const MISS_AFTER_MS = 70;   // |error| > 70 ms is a miss (see README)
 const AUDIO_HANG_MS = 120;  // Web Audio keeps rendering a little past the buffer end
 
 const screens = {
@@ -68,6 +70,15 @@ async function loadSongList() {
 
 let game = null;
 
+// music.txt == single 0x00 byte: no audio, the run is timed by the system clock.
+class SilentPlayer {
+  constructor() { this.started = false; this.durationMs = 0; this._t0 = 0; this._paused = 0; }
+  async load() {}
+  async play() { this._t0 = performance.now(); this.started = true; }
+  positionMs() { return performance.now() - this._t0 - this._paused; }
+  dispose() { this.started = false; }
+}
+
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -87,12 +98,22 @@ async function startSong(zipName, songLabel) {
 
     // music.txt names the audio file (no .mp3 suffix). README: that mp3 lives
     // under chart/, next to the package - NOT inside the zip.
-    let musicName = 'music.mp3';
+    let silent = false;
+    let musicName = 'music';
     const nameEntry = pickFile(files, 'music.txt');
-    if (nameEntry) musicName = (await nameEntry.text()).trim();
-    let musicRes = await fetch(base + encodeURIComponent(musicName) + '.mp3', { cache: 'no-cache' });
-    if (!musicRes.ok) musicRes = await fetch(base + encodeURIComponent(musicName), { cache: 'no-cache' });
-    if (!musicRes.ok) {
+    if (nameEntry) {
+      const raw = await nameEntry.arrayBuffer();
+      const bytes = new Uint8Array(raw);
+      // music.txt whose only byte is 0x00 => a song without music.
+      silent = bytes.length === 1 && bytes[0] === 0x00;
+      if (!silent) musicName = new TextDecoder().decode(raw).trim();
+    }
+    let musicRes = null;
+    if (!silent) {
+      musicRes = await fetch(base + encodeURIComponent(musicName) + '.mp3', { cache: 'no-cache' });
+      if (!musicRes.ok) musicRes = await fetch(base + encodeURIComponent(musicName), { cache: 'no-cache' });
+    }
+    if (!silent && !musicRes.ok) {
       // fallback: an old-style package that really ships the audio inside the zip
       const inside = pickFile(files, musicName) || pickFile(files, musicName + '.mp3') || pickFile(files, 'music.mp3');
       if (!inside) throw new Error(`music file not found: chart/${musicName}.mp3`);
@@ -104,9 +125,14 @@ async function startSong(zipName, songLabel) {
     if (diffEntry) diffName = (await diffEntry.text()).trim();
 
     const chart = parseChart(await chartEntry.text());
-    const musicBytes = new Uint8Array(await musicRes.arrayBuffer());
-    const player = new AudioPlayer();
-    await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
+    let player;
+    if (silent) {
+      player = new SilentPlayer();
+    } else if (!silent) {
+      const musicBytes = new Uint8Array(await musicRes.arrayBuffer());
+      player = new AudioPlayer();
+      await player.load(musicBytes.buffer.slice(musicBytes.byteOffset, musicBytes.byteOffset + musicBytes.byteLength));
+    }
 
     show('game');
     msg.textContent = '';
@@ -117,7 +143,6 @@ async function startSong(zipName, songLabel) {
     msg.textContent = 'failed to start: ' + err.message;
   }
 }
-
 
 function stopGame() {
   if (game) {
@@ -136,10 +161,15 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   const score = new Score(chart.totalObjects);
   const laneEvents = chart.laneEvents.map((e, i) => ({ ...e, id: i, done: false }));
-  const holdState = new Map();      // logical lane -> note being held
+  const covers = new CoverLayer(renderer.svg, (b) => beatToMs(b, chart.bpmChanges));
+  let coverOps = (chart.coverOps || []).slice().sort((a, b) => (a.atMs - b.atMs));
+  for (const op of coverOps) {
+    if (!op.pre) break;
+    if (op.kind === 'create') covers.create(op.c);
+  }
+  coverOps = coverOps.filter((op) => !op.pre);
   const blockCount = new Map();     // logical lane -> overlapping active blocks
   const blocksBroken = new Set();   // blocks that already broke the combo
-  const holdingLane = new Set();    // lanes whose finger is down
   const hud = {
     score: document.getElementById('hud-score'),
     combo: document.getElementById('hud-combo'),
@@ -148,92 +178,69 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   let raf = 0;
   let finished = false;
+  let msPerBeat = 60000 / (chart.bpmChanges && chart.bpmChanges.length ? chart.bpmChanges[0].bpm : 120);
 
   function setJudge(text, cls) {
     hud.judge.textContent = text || '';
     hud.judge.className = cls || '';
   }
 
-  // README: offset(x) is how far the chart runs ahead of the music, so a note's
-  // song time is compared against music time + offset.
-  const songNow = () => player.positionMs() + chart.offset;
+  // ---- 画面时钟：判定与音符渲染共用同一个 beat -> 音画偏移不可能再产生 ----
+  // songMs 是音乐位置；offset 是谱面声明的音乐领先量；drift 留作音画校准余量。
+  let driftMs = 0;
+  const songMs = () => player.positionMs() + chart.offset + driftMs;
 
-  function nearest(logical, kind, now) {
-    let best = null;
-    let bestErr = Infinity;
-    for (const n of notes) {
-      if (n.state !== 'idle' || n.kind !== kind || n.lane !== logical) continue;
-      const err = Math.abs(n.time - now);
-      if (err <= MISS_AFTER_MS && err < bestErr) { bestErr = err; best = n; }
-    }
-    return best;
-  }
-
-  function finish(note, result) {
-    if (note.finished) return;
-    note.finished = true;
-    note.state = result === 'miss' ? 'miss' : 'done';
-    if (note.kind === 'hold' && note.releaseLane) holdState.delete(note.releaseLane);
-    renderer.remove(note);
-    score.add(result);
-    setJudge(result, result);
-  }
-
-  function onPress(lane) {
-    if (!lane || finished) return;
-    const logical = lane;
-    holdingLane.add(logical);
-    if ((blockCount.get(logical) || 0) > 0) {
-      // README: tapping a lane showing a yellow bar auto-breaks the combo;
-      // the bar itself is still judged when it ends.
+  // ---- 判定核心 ----
+  const judge = new HoldJudge({
+    notes,
+    nowMs: songMs,
+    msPerBeat: () => msPerBeat,
+    isBlocked: (lane) => (blockCount.get(lane) || 0) > 0,
+    onBreakBlock: (lane) => {
       score.breakCombo();
       for (const n of notes) {
-        if (n.kind === 'block' && n.lane === logical && n.active && !blocksBroken.has(n.id)) {
+        if (n.kind === 'block' && n.lane === lane && n.active && !blocksBroken.has(n.id)) {
           blocksBroken.add(n.id);
           break;
         }
       }
       setJudge('miss', 'miss');
-      return;
-    }
-    const now = songNow();
-    // a hold head inside the window starts the hold
-    const cand = nearest(logical, 'hold', now);
-    if (cand) {
-      cand.state = 'holding';
-      cand.head = judgeDelta(cand.time - now);
-      cand.releaseLane = logical;
-      holdState.set(logical, cand);
-      if (cand.head === 'miss') finish(cand, 'miss');   // head out of window -> whole hold misses
-      else setJudge('hold', 'perfect');
-      return;
-    }
-    const tap = nearest(logical, 'tap', now);
-    if (tap) finish(tap, judgeDelta(tap.time - now));
-  }
+    },
+    onFx: (lane, kind) => renderer.hitFx(lane, kind),
+    onJudge: (kind) => setJudge(kind, kind),
+    onFinish: (note, result) => {
+      renderer.remove(note);
+      score.add(result);
+      setJudge(result, result);
+    },
+    onLingerEnd: (note) => renderer.remove(note),
+  });
 
-  function onRelease(lane) {
-    const logical = lane;
-    if (logical) holdingLane.delete(logical);
-    const hold = logical ? holdState.get(logical) : null;
-    if (!hold || hold.state === 'miss' || hold.finished) return;
-    holdState.delete(logical);
-    // released before the tail window -> miss (README: releasing early is a miss)
-    if (songNow() < hold.endTime - MISS_AFTER_MS) {
-      finish(hold, 'miss');
-      return;
-    }
-    finish(hold, worseOf(hold.head, judgeDelta(hold.endTime - songNow())));
-  }
-
-  renderer.onLanePress = onPress;
-  renderer.onLaneRelease = onRelease;
+  // ---- 输入：每根手指独立链，只往判定核心里塞事件 ----
+  const input = new LaneInput(stage, renderer.svg, (fingerId, lane, type) => {
+    if (type === 'down') renderer.fingerDown(fingerId, lane);
+    else renderer.fingerUp(fingerId);
+    judge.push(fingerId, lane, type);
+  });
+  input.setLanes(renderer.laneRects());
 
   function updateLaneEvents(now) {
     while (laneEvents.length && laneEvents[0].atMs <= now) {
       const ev = laneEvents.shift();
       renderer.addLanes(ev.ids, ev.mode);
+      input.setLanes(renderer.laneRects());
     }
+  }
+
+  function updateCovers(now) {
+    while (coverOps.length && coverOps[0].atMs !== null && coverOps[0].atMs <= now) {
+      const op = coverOps.shift();
+      if (op.kind === 'create') covers.create(op.c);
+      else if (op.kind === 'movec') covers.movec(op.c.name, op.c.start, op.c.end, op.c.dx, op.c.dy);
+      else if (op.kind === 'turnc') covers.turnc(op.c.name, op.c.start, op.c.end, op.c.deg, op.c.type, op.c.place);
+      else if (op.kind === 'delc') covers.delc(op.name);
+    }
+    covers.update(now);
   }
 
   function updateBlocks(now) {
@@ -247,44 +254,55 @@ function createGame(chart, player, metaSong, metaDiff) {
         n.active = false;
         blockCount.set(n.lane, Math.max((blockCount.get(n.lane) || 1) - 1, 0));
         blocksBroken.delete(n.id);
-        finish(n, 'perfect');       // the bar itself is one object
+        score.add('perfect');       // the bar itself is one object
+        n.finished = true;
       }
     }
   }
 
   function frame() {
     if (finished) return;
-    const now = songNow();
-    updateLaneEvents(now);
-
-    for (const n of notes) {
-      if (n.finished || n.kind === 'block') continue;
-      if (n.state === 'idle' && now - n.time > MISS_AFTER_MS) {
-        finish(n, 'miss');                            // never tapped in time
-      } else if (n.state === 'holding' && now - n.endTime > MISS_AFTER_MS) {
-        // tail window is over; still held means it was never released -> miss
-        if (holdingLane.has(n.releaseLane)) finish(n, 'miss');
-      }
+    try {
+      step();
+    } catch (err) {
+      // 单个音符出错绝不能再把整条渲染循环带走（旧版一报错画面就冻住）
+      console.error('frame error', err);
     }
+    raf = requestAnimationFrame(frame);
+  }
+
+  function step() {
+    const now = songMs();
+    const cb = beatAtMs(Math.max(now, 0), chart.bpmChanges);
+    msPerBeat = msPerBeatFor(cb);
+    if(window.__PROBE)window.__PROBE({cb:+cb.toFixed(2),notes:notes.filter(n=>!n.finished).map(n=>n.kind+n.lane+String(n.beat)),slots:[...judge.slots.entries()].map(([k,v])=>k+"->L"+v.lane)});
+    judge.update(cb);
+    updateLaneEvents(now);
+    updateCovers(now);
     updateBlocks(now);
 
-    renderer.frame(beatAtMs(now, chart.bpmChanges));
+    renderer.frame(cb);
     hud.score.textContent = Math.floor(score.final).toLocaleString('en-US');
     hud.combo.textContent = score.combo > 1 ? score.combo + ' combo' : '';
 
     // the run ends when the music is over; misses never end it early
-    if (player.started && now >= player.durationMs + AUDIO_HANG_MS) {
-      endRun();
-      return;
-    }
-    raf = requestAnimationFrame(frame);
+    if (player.started && now >= player.durationMs + AUDIO_HANG_MS) endRun();
+  }
+
+  // 当前 beat 所处的 bpm 区间 -> 每拍毫秒（支持谱面中途变速）
+  function msPerBeatFor(beat) {
+    const c = chart.bpmChanges;
+    let bpm = c[c.length - 1].bpm;
+    for (let i = 0; i < c.length; i++) if (c[i].beat <= beat) bpm = c[i].bpm;
+    return 60000 / bpm;
   }
 
   function endRun() {
     if (finished) return;
     finished = true;
     cancelAnimationFrame(raf);
-    for (const n of notes) if (!n.finished && n.kind !== 'block') finish(n, 'miss');
+    input.enable(false);
+    for (const n of notes) if (!n.finished && n.kind !== 'block') { n.finished = true; score.add('miss'); }
     player.stop();
     document.getElementById('result-body').innerHTML = `
       <div>score ${Math.floor(score.final).toLocaleString('en-US')}</div>
@@ -294,12 +312,23 @@ function createGame(chart, player, metaSong, metaDiff) {
     show('result');
   }
 
+  // 切到后台时浏览器会削弱/暂停 rAF 与音频，回来后音画位置会跳。这里把所有
+  // 还按着的手指当抬起处理，宁可多判一次也不要留下"永远握着"的 hold。
+  const onHide = () => {
+    if (document.hidden) { input.flushCancel(); judge.reset(); }
+  };
+  document.addEventListener('visibilitychange', onHide);
+
   function dispose() {
     finished = true;
+    document.removeEventListener('visibilitychange', onHide);
+    covers.clear();
+    input.destroy();
+    judge.reset();
     cancelAnimationFrame(raf);
     player.stop();
     renderer.destroy();
   }
 
-  return { start() { raf = requestAnimationFrame(frame); }, dispose };
+  return { start() { input.enable(true); raf = requestAnimationFrame(frame); }, dispose };
 }

@@ -91,6 +91,8 @@ export class LaneInput {
     const box = this.svg.getBoundingClientRect();
     const bw = box.width || 1;
     const bh = box.height || 1;
+    // 舞台本身可能不是满屏（例如浏览器顶部工具条把可视高度压掉一截），
+    // 而 svg 是 100%x100% 铺满舞台的，所以必须按 svg 自身盒子换算。
     const x = ((px - box.left) / bw) * VB_W;
     const y = ((py - box.top) / bh) * VB_H;
     if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;

@@ -97,6 +97,7 @@ html, body {
 
 .hud {
   position: absolute;
+  z-index: 6;
   top: 0; left: 0; right: 0;
   height: 9vh;
   min-height: 48px;
@@ -116,7 +117,7 @@ html, body {
 
 .stage {
   position: absolute;
-  inset: 9vh 0 0 0;
+  inset: 0;
   display: flex;
   width: 100%;
 }
@@ -175,3 +176,17 @@ html, body {
 .playfield{position:absolute;inset:0;width:100vw;height:100vh;display:block;background:#000;touch-action:none;}
 #hud-score,#hud-combo{position:fixed;top:1vh;z-index:5;color:#fff;font:4vw monospace;}
 #hud-score{left:2vw;}#hud-combo{right:2vw;}
+
+/* 打击特效：盖在 svg 之上，按 JS 算出的 css 像素定位，等比缩放不变形 */
+.hit-fx {
+  position: absolute;
+  z-index: 5;
+  object-fit: contain;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+  transition: none;
+}

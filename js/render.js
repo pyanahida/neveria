@@ -125,15 +125,15 @@ class Renderer {
     img.alt = '';
     img.decoding = 'async';
     img.draggable = false;
-    const g = { img, until: 0, src: '' };
+    const g = { img, until: 0, src: '', x, w };
     const box0 = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     g.place = (box) => {
       const W = (box && box.width ? box.width : box0.width) || 1;
       const H = (box && box.height ? box.height : box0.height) || 1;
-      const side = Math.max((w / VB_W) * W, 1);            // lane width, in css px
+      const side = Math.max((g.w / VB_W) * W, 1);          // lane width, in css px
       img.style.width = side + 'px';
       img.style.height = side + 'px';                      // same -> always square
-      img.style.left = (((x + w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
+      img.style.left = (((g.x + g.w / 2) / VB_W) * W - side / 2) + 'px';   // lane centre
       img.style.top = ((JUDGE_LINE_Y / VB_H) * H - side / 2) + 'px';   // judge line
     };
     g.place(box0);
@@ -193,12 +193,21 @@ class Renderer {
     const n = this.laneOrder.length;
     if (!n) return;
     const w = VB_W / n - LANE_GAP;
+    // 先留下旧的特效节点：clear() 之后再取就永远取不到，会每次重排都新建一批
+    // <img>，旧节点没人淡出也没人删除，于是永久钉在判定线上。
+    const oldFx = new Map();
+    for (const [id, r] of this.rects) if (r.fx) oldFx.set(id, r.fx);
+    const wanted = new Set(this.laneOrder);
+    for (const [id, fx] of oldFx) if (!wanted.has(id)) {
+      if (fx.img && fx.img.parentNode) fx.img.parentNode.removeChild(fx.img);
+      oldFx.delete(id);
+    }
     this.rects.clear();
     this.railsG.textContent = '';
     this.hitG.textContent = '';
     this.laneOrder.forEach((id, i) => {
       const x = i * (VB_W / n) + LANE_GAP / 2;
-      const rect = { id, x, w, center: x + w / 2, fx: this.rects.get(id) && this.rects.get(id).fx };
+      const rect = { id, x, w, center: x + w / 2, fx: oldFx.get(id) };
       this.rects.set(id, rect);
       this.railsG.appendChild(el('line', {
         x1: x, y1: 0, x2: x, y2: VB_H, stroke: TRACK_COLOR, 'stroke-width': 0.3, 'pointer-events': 'none',
@@ -211,6 +220,8 @@ class Renderer {
         x, y: 0, width: w, height: VB_H, fill: 'transparent', 'pointer-events': 'all',
       }));
       if (!rect.fx) rect.fx = this._fxSlot(x, w);
+      rect.fx.x = x;
+      rect.fx.w = w;
       rect.fx.place(this._box && this._box.width ? this._box : this.svg.getBoundingClientRect());
     });
     this._relayoutFx();
@@ -236,7 +247,9 @@ class Renderer {
     if (mode === 'right') {
       for (const id of ids) if (!cur.includes(id)) cur.push(id);
     } else {
-      for (const id of ids) cur.splice(cur.indexOf(id), 1);
+      // chart.js 给 left 的 ids 是降序列出的（左->右应升序），逐个 unshift
+      // 正好得到左端递增的顺序。旧代码用 splice 删除，addl 反而少一条轨。
+      for (const id of ids) if (!cur.includes(id)) cur.unshift(id);
     }
     this.laneOrder = cur;
     this._layoutLanes();

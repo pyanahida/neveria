@@ -160,6 +160,15 @@ function createGame(chart, player, metaSong, metaDiff) {
 
   const score = new Score(chart.totalObjects);
   const laneEvents = chart.laneEvents.map((e, i) => ({ ...e, id: i, done: false }));
+  // 静音曲没有音频缓冲，durationMs=0 会让 endRun 在 120ms 后立刻结算，
+  // 中途的 addr/addl、cover 等事件根本没机会触发。用谱面最后一个事件当曲长。
+  if (player instanceof SilentPlayer) {
+    let last = 0;
+    for (const n of notes) last = Math.max(last, n.endTime || n.time);
+    for (const e of laneEvents) last = Math.max(last, e.atMs);
+    for (const o of (chart.coverOps || [])) if (o.atMs != null) last = Math.max(last, o.atMs);
+    player.durationMs = last + 1500;
+  }
   const covers = new CoverLayer(renderer.svg, (b) => beatToMs(b, chart.bpmChanges));
   let coverOps = (chart.coverOps || []).slice().sort((a, b) => (a.atMs - b.atMs));
   for (const op of coverOps) {

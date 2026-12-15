@@ -156,9 +156,14 @@ export function parseChart(text) {
   let minId = 1;                    // smallest id so far, addl counts down from here
   let laneCount = initial.length;
 
+  // addr/addl 在歌曲中途才把轨道加出来，但音符在解析时就要放到那些轨道上。
+  // 先把"整首歌最终会出现的编号范围"算出来，否则中途 addr 产生的 rail 会在
+  // 解析阶段被误判越界，整首谱面加载失败（屏幕当然也就不会扩展）。
+  let allowMin = minId;
+  let allowMax = nextId - 1;
   const ensureLane = (id) => {
     if (!Number.isInteger(id)) throw new Error('lane id not an integer: ' + id);
-    if (id < minId || id > nextId - 1) throw new Error('lane id out of range: ' + id);
+    if (id < allowMin || id > allowMax) throw new Error('lane id out of range: ' + id);
   };
 
   // addr/addl landing at beat<=0 just widen the opening layout
@@ -186,6 +191,17 @@ export function parseChart(text) {
     }
   }
   initial.sort((a, b) => a - b);
+
+  // 统计剩余 addr/addl 会开出的编号范围（不改 nextId/minId，事件仍按拍递增）
+  let futureNextId = nextId;
+  let futureMinId = minId;
+  for (const r of raw) {
+    if (r.consumed) continue;
+    if (r.type === 'addr') futureNextId += r.num;
+    else if (r.type === 'addl') futureMinId -= r.num;
+  }
+  allowMin = futureMinId;
+  allowMax = futureNextId - 1;
 
   for (const r of raw) {
     if (r.consumed) continue;

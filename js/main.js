@@ -102,11 +102,10 @@ async function startSong(zipName, songLabel) {
     let musicName = 'music';
     const nameEntry = pickFile(files, 'music.txt');
     if (nameEntry) {
-      const raw = await nameEntry.arrayBuffer();
-      const bytes = new Uint8Array(raw);
+      const bytes = await nameEntry.bytes();
       // music.txt whose only byte is 0x00 => a song without music.
       silent = bytes.length === 1 && bytes[0] === 0x00;
-      if (!silent) musicName = new TextDecoder().decode(raw).trim();
+      if (!silent) musicName = new TextDecoder().decode(bytes).trim();
     }
     let musicRes = null;
     if (!silent) {

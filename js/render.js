@@ -125,7 +125,7 @@ class Renderer {
     img.alt = '';
     img.decoding = 'async';
     img.draggable = false;
-    const g = { img, until: 0, src: '', x, w };
+    const g = { img, until: 0, src: '', x, w, holders: new Set() };
     const box0 = this._box && this._box.width ? this._box : this.svg.getBoundingClientRect();
     g.place = (box) => {
       const W = (box && box.width ? box.width : box0.width) || 1;
@@ -167,10 +167,34 @@ class Renderer {
     rect.fx.img.style.opacity = '1';
   }
 
+  // 接住 hold 后特效常亮，直到这条 hold 结算（尾部 / 提前松手 / miss）。
+  // 用 note.id 集合计数：同轨若真有重叠 hold，最后一条结束才熄。
+  holdFxStart(note, kind) {
+    if (kind !== 'perfect' && kind !== 'good') return;
+    const rect = this.rects.get(note.lane);
+    if (!rect || !rect.fx) return;
+    const fx = rect.fx;
+    const url = `asset/${kind}.svg`;
+    if (fx.src !== url) { fx.img.src = url; fx.src = url; }
+    fx.holders.add(note.id);
+    fx.until = 0;                        // 不做淡出
+    fx.img.style.opacity = '1';
+  }
+
+  holdFxStop(note) {
+    const rect = this.rects.get(note.lane);
+    if (!rect || !rect.fx) return;
+    const fx = rect.fx;
+    fx.holders.delete(note.id);
+    if (!fx.holders.size) { fx.until = 0; fx.img.style.opacity = '0'; }
+  }
+
   _tickFx(now) {
     for (const rect of this.rects.values()) {
       const fx = rect && rect.fx;
-      if (!fx || !fx.until) continue;
+      if (!fx) continue;
+      if (fx.holders && fx.holders.size) { fx.img.style.opacity = '1'; continue; }
+      if (!fx.until) continue;
       const left = fx.until - now;
       if (left <= 0) { fx.until = 0; fx.img.style.opacity = '0'; }
       else fx.img.style.opacity = String(Math.min(1, left / FX_FADE_MS));

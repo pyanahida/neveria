@@ -131,6 +131,7 @@ export class HoldJudge {
         this._finish(note, 'miss', cursorBeat, msPerBeat);
       } else {
         this.d.onFx && this.d.onFx(lane, note.head);
+        this.d.onHoldFxStart && this.d.onHoldFxStart(note, note.head);
         this.d.onJudge && this.d.onJudge(note.head);
       }
       return;
@@ -167,6 +168,7 @@ export class HoldJudge {
 
   _finish(note, result, cursorBeat, msPerBeat) {
     if (note.finished) return;
+    if (note.kind === 'hold') this.d.onHoldFxStop && this.d.onHoldFxStop(note);
     note.finished = true;
     note.state = result === 'miss' ? 'miss' : 'done';
     if (result === 'miss' && note.kind === 'hold') {
@@ -230,6 +232,7 @@ export class HoldJudge {
   }
 
   reset() {
+    if (this.d.onHoldFxStop) for (const s of this.slots.values()) if (s.note) this.d.onHoldFxStop(s.note);
     this.slots.clear();
     this.laneOwner.clear();
     this.queue.length = 0;

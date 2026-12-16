@@ -215,6 +215,8 @@ function createGame(chart, player, metaSong, metaDiff) {
       setJudge('miss', 'miss');
     },
     onFx: (lane, kind) => renderer.hitFx(lane, kind),
+    onHoldFxStart: (note, kind) => renderer.holdFxStart(note, kind),
+    onHoldFxStop: (note) => renderer.holdFxStop(note),
     onJudge: (kind) => setJudge(kind, kind),
     onFinish: (note, result) => {
       renderer.remove(note);

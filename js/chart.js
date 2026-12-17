@@ -17,7 +17,7 @@ const RE = {
 };
 
 
-function beatToMs(beat, bpmChanges) {
+export function beatToMs(beat, bpmChanges) {
   // bpmChanges: sorted [{ beat, bpm }]; first entry is the initial bpm at beat 0
   let ms = 0;
   let prevBeat = 0;
@@ -116,10 +116,12 @@ export function parseChart(text) {
       const parts = m[2].split(/\s*,\s*/);
       if (parts.length !== 5) throw new Error('cannot parse line ' + (i + 1) + ': ' + line);
       const start = parseFloat(parts[0]), end = parseFloat(parts[1]), deg = parseFloat(parts[2]);
-      const type = parseInt(parts[3], 10), place = parts[4];
-      if (![start, end, deg].every(Number.isFinite) || (type !== 1 && type !== 0) || !/^[lcr][lcr]$/i.test(place))
+      const dir = parseInt(parts[3], 10), place = parts[4];
+      if (![start, end, deg].every(Number.isFinite) || (dir !== 1 && dir !== 0) || !/^[lcr][lcr]$/i.test(place))
         throw new Error('cannot parse line ' + (i + 1) + ': ' + line);
-      raw.push({ type: 'turnc', name: m[1], start, end, deg, type, place: place.toLowerCase() });
+      // 方向必须存在 dir 字段：若也叫 type，会覆盖事件类型 'turnc'，这条指令
+      // 就会掉进音符分支，报 "lane id not an integer: undefined"
+      raw.push({ type: 'turnc', name: m[1], start, end, deg, dir, place: place.toLowerCase() });
       continue;
     }
     if ((m = line.match(RE.delc))) {

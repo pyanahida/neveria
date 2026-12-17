@@ -2,7 +2,7 @@
 // Flow: home (title only) -> start -> song list (chart/table.json) -> pick a song -> play.
 
 import { isDesktop, showFatal } from './device.js';
-import { parseChart, beatAtMs } from './chart.js';
+import { parseChart, beatAtMs, beatToMs } from './chart.js';
 import { readZip, pickFile } from './zip.js';
 import { AudioPlayer } from './audio.js';
 import { Score } from './score.js';
@@ -247,7 +247,7 @@ function createGame(chart, player, metaSong, metaDiff) {
       const op = coverOps.shift();
       if (op.kind === 'create') covers.create(op.c);
       else if (op.kind === 'movec') covers.movec(op.c.name, op.c.start, op.c.end, op.c.dx, op.c.dy);
-      else if (op.kind === 'turnc') covers.turnc(op.c.name, op.c.start, op.c.end, op.c.deg, op.c.type, op.c.place);
+      else if (op.kind === 'turnc') covers.turnc(op.c.name, op.c.start, op.c.end, op.c.deg, op.c.dir, op.c.place);
       else if (op.kind === 'delc') covers.delc(op.name);
     }
     covers.update(now);

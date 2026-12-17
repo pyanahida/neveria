@@ -83,7 +83,8 @@ export class LaneInput {
 
   enable(v) { this.enabled = v; if (!v) this.touches.clear(); }
 
-  // client 坐标 -> 逻辑轨号（0 = 不在任何轨上）。
+  // client 坐标 -> 逻辑轨号（null = 不在任何轨上）。
+  // 不能用 0 当哨兵：addl 推出的新轨编号正是 0（再往左是 -1），0 是合法轨号。
   // 只用 svg 自己的盒子换算，不用子元素的 getBoundingClientRect：在
   // preserveAspectRatio=none 的 svg 里，Chrome/Safari 给每个子元素报的都是
   // 整个 svg 的盒子，会让所有触点都落到第 1 轨。
@@ -95,9 +96,9 @@ export class LaneInput {
     // 而 svg 是 100%x100% 铺满舞台的，所以必须按 svg 自身盒子换算。
     const x = ((px - box.left) / bw) * VB_W;
     const y = ((py - box.top) / bh) * VB_H;
-    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return 0;
+    if (x < 0 || x > VB_W || y < 0 || y > VB_H) return null;
     for (const l of this.lanes) if (x >= l.x && x <= l.x + l.w) return l.id;
-    return 0;
+    return null;
   }
 
   _start(e) {
@@ -108,7 +109,7 @@ export class LaneInput {
       const id = 'f' + t.identifier;
       if (this.touches.has(id)) continue;          // 同一根手指重复上报：忽略
       const lane = this.laneAt(t.clientX, t.clientY);
-      if (!lane) continue;                         // 点在设计区外：不产生任何判定
+      if (lane === null) continue;                 // 点在设计区外：不产生任何判定
       this.touches.add(id);
       this.emit(id, lane, 'down');
     }
@@ -130,7 +131,7 @@ export class LaneInput {
       const id = 'f' + t.identifier;
       if (!this.touches.has(id)) continue;
       this.touches.delete(id);
-      this.emit(id, 0, cancel ? 'cancel' : 'up');  // lane 由判定侧按手指查表，这里不给
+      this.emit(id, null, cancel ? 'cancel' : 'up'); // lane 由判定侧按手指查表，这里不给
     }
   }
 
@@ -138,7 +139,7 @@ export class LaneInput {
   flushCancel() {
     for (const id of [...this.touches]) {
       this.touches.delete(id);
-      this.emit(id, 0, 'cancel');
+      this.emit(id, null, 'cancel');
     }
   }
 

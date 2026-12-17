@@ -64,7 +64,7 @@ class Renderer {
     // pointerId -> { lane, startX, startY, el }. Every finger is tracked on its
     // OWN id, so pressing a second finger can never disturb the first one.
     this.pointers = new Map(); // fingers down, mirrored from LaneInput for the press flash
-    this.pressLane = 0;                // lane currently flashed
+    this.pressLane = null;             // lane currently flashed（null = 没有手指）
     // A long press used to select text / pop the iOS callout, which fired
     // pointercancel and killed every hold. Block it for the whole session.
     // Only swallowed while fingers are actually down, so normal long-press
@@ -101,7 +101,7 @@ class Renderer {
   }
   fingerUp(fingerId) {
     this.pointers.delete(fingerId);
-    let keep = 0;
+    let keep = null;
     for (const l of this.pointers.values()) { keep = l; break; }
     this._flash(keep);
   }
@@ -204,10 +204,10 @@ class Renderer {
   _flash(id) {
     this.pressLane = id;
     const rect = this.rects.get(id);
-    if (!rect) { this.hl.setAttribute('opacity', 0); return; }
+    if (id === null || id === undefined || !rect) { this.hl.setAttribute('opacity', 0); return; }
     this.hl.setAttribute('x', rect.x);
     this.hl.setAttribute('width', rect.w);
-    this.hl.setAttribute('opacity', id ? 0.12 : 0);
+    this.hl.setAttribute('opacity', id === null || id === undefined ? 0 : 0.12);
   }
 
 

@@ -107,7 +107,8 @@ export class HoldJudge {
     }
 
     // ---- 按下 ----
-    if (!lane) return;
+    // 0 与 -1 都是 addl 推出的合法轨号，只能用 null 表示"不在轨上"
+    if (lane === null || lane === undefined) return;
     if (this.d.isBlocked && this.d.isBlocked(lane) && this.d.onBreakBlock) this.d.onBreakBlock(lane);
 
     // 这根手指已经握着一条 hold：先把旧的按"提前松手"结算（README：同一手指

@@ -296,7 +296,8 @@ class Renderer {
       if (rect) {
         let shape;
         if (n.kind === 'hold') {
-          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.hold, opacity: 0.85 });
+          // README: hold 是 #FFF 矩形，未 miss 时不半透明（opacity 1）
+          shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.hold, opacity: 1 });
         } else if (n.kind === 'block') {
           shape = el('rect', { x: rect.x, width: rect.w, fill: COLORS.block, opacity: 0.6 });
         } else {
@@ -359,7 +360,8 @@ class Renderer {
       g.setAttribute('opacity', 1);
       shape.setAttribute('y', top);
       shape.setAttribute('height', Math.max(bottom - top, NOTE_H));
-      if (n.kind === 'hold') shape.setAttribute('opacity', n.state === 'holding' ? 0.4 : 0.85);
+      // 只有 miss 的 hold 才降为 0.25（见上面分支）；idle / holding 一律不透明
+      if (n.kind === 'hold') shape.setAttribute('opacity', 1);
     }
   }
 
